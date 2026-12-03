@@ -1,0 +1,133 @@
+const els = {
+  dot: document.getElementById('statusDot'),
+  serverText: document.getElementById('serverText'),
+  pageKind: document.getElementById('pageKind'),
+  pageTitle: document.getElementById('pageTitle'),
+  pageUrl: document.getElementById('pageUrl'),
+  sourceSelect: document.getElementById('sourceSelect'),
+  stackCheck: document.getElementById('stackCheck'),
+  sendBtn: document.getElementById('sendBtn'),
+  result: document.getElementById('result'),
+  openBtn: document.getElementById('openBtn')
+};
+let server = null;
+let tab = null;
+let pageInfo = null;
+
+function setResult(text, isError = false) {
+  els.result.textContent = text;
+  els.result.classList.toggle('error', isError);
+  els.result.hidden = false;
+}
+
+function describe(tab) {
+  const url = tab && tab.url ? tab.url : '';
+  let type = 'other';
+  let kind = '页面';
+  let title = tab && tab.title ? tab.title : '当前页面';
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname;
+    if (host === 'gofile.io' || host.endsWith('.gofile.io')) { type = 'gofile'; kind = 'Gofile'; }
+    else if (host === 'x.com' || host === 'twitter.com' || host.endsWith('.twitter.com')) {
+      if (/\/status\/\d+/.test(parsed.pathname)) { type = 'tweet'; kind = '推文'; }
+      else { type = 'twitter-other'; kind = 'X 页面'; }
+    } else if (/\.(mp4|webm|mov|m4v|jpg|jpeg|png|webp|gif|avif|bmp)(\?|$)/i.test(parsed.pathname + parsed.search)) {
+      type = 'direct'; kind = '直链';
+    }
+    const handle = parsed.pathname.split('/').filter(Boolean).pop() || host;
+    if (type === 'gofile') title = 'Gofile 目录 · ' + (handle || '');
+    if (type === 'tweet') title = title.replace(/\s*\/\s*X$/, '');
+  } catch (err) { /* keep defaults */ }
+  return { url, type, kind, title };
+}
+
+async function loadServer() {
+  const response = await chrome.runtime.sendMessage({ type: 'ping' });
+  if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'HPlayer 未运行');
+  server = response;
+  els.dot.className = 'status-dot on';
+  const suffix = response.version && response.version !== '0.8.0' ? ' · 建议更新到 0.8.0' : '';
+  els.serverText.textContent = '已连接 HPlayer v' + response.version + ' · ' + response.count + ' 项' + suffix;
+  els.sourceSelect.replaceChildren();
+  if (!response.sources.length) {
+    const option = new Option('没有启用的媒体源', '');
+    els.sourceSelect.append(option);
+    els.sourceSelect.disabled = true;
+    els.sendBtn.disabled = true;
+    setResult('请先在 HPlayer 里添加并启用一个媒体源。', true);
+    return;
+  }
+  els.sourceSelect.disabled = false;
+  const stored = await chrome.storage.local.get(['importSourceId']);
+  for (const source of response.sources) {
+    const option = new Option((source.name || source.path) + ' · ' + source.path, source.id);
+    els.sourceSelect.append(option);
+  }
+  const wanted = stored.importSourceId;
+  if (wanted && response.sources.some((source) => source.id === wanted)) els.sourceSelect.value = wanted;
+  els.sendBtn.disabled = !canSend();
+}
+
+function canSend() {
+  if (!server || !pageInfo) return false;
+  if (pageInfo.type === 'other' || pageInfo.type === 'twitter-other') return false;
+  return Boolean(els.sourceSelect.value);
+}
+
+async function init() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  tab = tabs && tabs[0] ? tabs[0] : null;
+  pageInfo = describe(tab);
+  els.pageKind.textContent = pageInfo.kind;
+  els.pageTitle.textContent = pageInfo.title;
+  els.pageUrl.textContent = pageInfo.url || '无法读取当前页面';
+  els.sendBtn.textContent = pageInfo.type === 'gofile' ? '收集 Gofile 目录' : pageInfo.type === 'tweet' ? '收集推文媒体' : '发送当前页面';
+  const stored = await chrome.storage.local.get(['stackDefault']);
+  els.stackCheck.checked = stored.stackDefault !== false;
+  try { await loadServer(); }
+  catch (err) {
+    els.dot.className = 'status-dot err';
+    els.serverText.textContent = '未连接';
+    els.sendBtn.disabled = true;
+    setResult(err.message + '。先双击 HPlayer.exe，再回到这里。', true);
+    return;
+  }
+  if (!canSend()) {
+    els.sendBtn.disabled = true;
+    if (pageInfo.type === 'twitter-other') setResult('这个 X 页面不是单条推文。打开推文详情页再发送，或复制媒体直链到 HPlayer。', true);
+    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、推文或媒体直链。也可以在 HPlayer 里按 U 粘贴链接。', true);
+  }
+}
+
+els.sendBtn.addEventListener('click', async () => {
+  if (!canSend()) return;
+  const sourceId = els.sourceSelect.value;
+  const stack = els.stackCheck.checked;
+  await chrome.storage.local.set({ importSourceId: sourceId, stackDefault: stack });
+  els.sendBtn.disabled = true;
+  const label = els.sendBtn.textContent;
+  els.sendBtn.textContent = '发送中…';
+  setResult('正在解析，Gofile 目录可能需要几秒…');
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'grab', urls: [pageInfo.url], sourceId, stack, tabId: tab ? tab.id : 0
+    });
+    if (!response || !response.ok) throw new Error(response && response.error ? response.error : '导入失败');
+    const names = (response.groups || []).map((group) => group.title).filter(Boolean).slice(0, 2).join('、');
+    setResult('已开始导入 ' + response.fileCount + ' 个文件到「' + response.source.name + '」' +
+      (names ? '：' + names : '') + '。下载和扫描在 HPlayer 后台继续。');
+  } catch (err) {
+    setResult(err.message || '导入失败', true);
+  } finally {
+    els.sendBtn.disabled = false;
+    els.sendBtn.textContent = label;
+  }
+});
+
+els.openBtn.addEventListener('click', async () => {
+  const url = server ? server.base : 'http://127.0.0.1:43110';
+  await chrome.tabs.create({ url });
+});
+
+init();

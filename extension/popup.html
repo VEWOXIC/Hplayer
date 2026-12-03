@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>发送到 HPlayer</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <div class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></div>
+    <div class="head-text">
+      <h1>发送到 HPlayer</h1>
+      <p id="serverLine"><span class="status-dot" id="statusDot"></span><span id="serverText">正在连接…</span></p>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-card">
+      <span class="page-kind" id="pageKind">页面</span>
+      <div class="page-main">
+        <strong id="pageTitle">当前页面</strong>
+        <span id="pageUrl" class="page-url"></span>
+      </div>
+    </div>
+
+    <label class="field">
+      <span>目标媒体源</span>
+      <select id="sourceSelect"></select>
+    </label>
+    <label class="check">
+      <input type="checkbox" id="stackCheck" checked>
+      <span>把同一来源的文件归为一个分组</span>
+    </label>
+
+    <button id="sendBtn" class="primary" type="button">发送当前页面</button>
+    <p id="result" class="result" hidden></p>
+
+    <div class="foot">
+      <button id="openBtn" class="link" type="button">打开 HPlayer</button>
+      <span>或在 HPlayer 里按 <kbd>U</kbd> 粘贴链接</span>
+    </div>
+  </main>
+</body>
+<script src="popup.js"></script>
+</html>

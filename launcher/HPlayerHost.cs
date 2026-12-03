@@ -1,0 +1,402 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("HPlayer")]
+[assembly: AssemblyDescription("Local media browser and random player")]
+[assembly: AssemblyProduct("HPlayer")]
+[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyFileVersion("0.8.0.0")]
+[assembly: AssemblyInformationalVersion("0.8.0")]
+
+namespace HPlayer
+{
+    internal static class Program
+    {
+        private static Mutex _mutex;
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [STAThread]
+        private static void Main()
+        {
+            try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); }
+            catch { try { SetProcessDPIAware(); } catch { } }
+
+            bool created;
+            _mutex = new Mutex(true, @"Local\HPlayer.Desktop.SingleInstance", out created);
+            if (!created)
+            {
+                MessageBox.Show("HPlayer 已经在运行。", "HPlayer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.ThreadException += (s, e) => HostLog.Write("UI exception: " + e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => HostLog.Write("Fatal exception: " + e.ExceptionObject);
+
+            Application.Run(new MainForm());
+            GC.KeepAlive(_mutex);
+        }
+    }
+
+    internal static class HostLog
+    {
+        private static readonly object Gate = new object();
+        public static readonly string Dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HPlayer", "logs");
+
+        public static string PathFor(string name)
+        {
+            Directory.CreateDirectory(Dir);
+            return Path.Combine(Dir, name);
+        }
+
+        public static void Write(string message)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    File.AppendAllText(PathFor("host.log"),
+                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message + Environment.NewLine,
+                        Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+    }
+
+    internal sealed class MainForm : Form
+    {
+        private readonly WebView2 _web;
+        private readonly Label _splash;
+        private Process _node;
+        private int _port;
+        private bool _allowClose;
+        private readonly object _logGate = new object();
+        private readonly Queue<string> _recentServerLog = new Queue<string>();
+        private StreamWriter _serverLog;
+        private readonly string _appDir = AppDomain.CurrentDomain.BaseDirectory;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        public MainForm()
+        {
+            Text = "HPlayer";
+            BackColor = Color.FromArgb(8, 9, 12);
+            ForeColor = Color.FromArgb(235, 236, 242);
+            MinimumSize = new Size(960, 620);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            DoubleBuffered = true;
+            StartPosition = FormStartPosition.Manual;
+
+            _web = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = Color.FromArgb(8, 9, 12),
+                Visible = false
+            };
+            Controls.Add(_web);
+
+            _splash = new Label
+            {
+                Dock = DockStyle.Fill,
+                Text = "正在启动 HPlayer…",
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.FromArgb(190, 194, 210),
+                BackColor = Color.FromArgb(8, 9, 12),
+                Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Regular)
+            };
+            Controls.Add(_splash);
+            _splash.BringToFront();
+
+            string iconPath = Path.Combine(_appDir, "app.ico");
+            if (File.Exists(iconPath))
+            {
+                try { Icon = new Icon(iconPath); } catch { }
+            }
+
+            Shown += OnShown;
+            FormClosing += OnFormClosing;
+            FormClosed += (s, e) => StopServer();
+        }
+
+        private async void OnShown(object sender, EventArgs e)
+        {
+            FitWindow();
+            HostLog.Write("Window: deviceDpi=" + DeviceDpi + " windowDpi=" + GetDpiForWindow(Handle) + " client=" + ClientSize + " bounds=" + Bounds + " screen=" + Screen.PrimaryScreen.WorkingArea);
+            try
+            {
+                _port = await Task.Run(() => StartServer());
+                HostLog.Write("Server ready on port " + _port);
+
+                var userData = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "HPlayer", "WebView2");
+                Directory.CreateDirectory(userData);
+
+                var env = await CoreWebView2Environment.CreateAsync(null, userData, null);
+                await _web.EnsureCoreWebView2Async(env);
+
+                _web.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                _web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+                _web.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                _web.CoreWebView2.Settings.IsSwipeNavigationEnabled = false;
+                _web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
+                _web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
+                _web.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = true;
+                _web.CoreWebView2.Settings.IsZoomControlEnabled = true;
+                _web.CoreWebView2.Settings.IsBuiltInErrorPageEnabled = true;
+
+                _web.CoreWebView2.NewWindowRequested += (s2, e2) =>
+                {
+                    e2.Handled = true;
+                    Uri uri;
+                    if (Uri.TryCreate(e2.Uri, UriKind.Absolute, out uri) &&
+                        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+                    {
+                        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
+                        catch (Exception ex) { HostLog.Write("Open external failed: " + ex.Message); }
+                    }
+                };
+                _web.CoreWebView2.PermissionRequested += (s2, e2) => { e2.Handled = true; e2.State = CoreWebView2PermissionState.Deny; };
+                _web.CoreWebView2.ProcessFailed += (s2, e2) =>
+                {
+                    HostLog.Write("WebView2 process failed: " + e2.ProcessFailedKind);
+                    ShowSplash("界面进程异常，请重新打开 HPlayer。");
+                };
+                _web.CoreWebView2.NavigationCompleted += (s2, e2) =>
+                {
+                    if (e2.IsSuccess)
+                    {
+                        _web.Visible = true;
+                        _splash.Visible = false;
+                    }
+                    else
+                    {
+                        ShowSplash("页面加载失败，请重新打开 HPlayer。");
+                    }
+                };
+
+                _web.CoreWebView2.Navigate("http://127.0.0.1:" + _port + "/");
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Startup failed: " + ex);
+                ShowSplash("HPlayer 启动失败：\r\n" + ex.Message + "\r\n\r\n日志：" + HostLog.Dir);
+            }
+        }
+
+        private void FitWindow()
+        {
+            var area = Screen.PrimaryScreen.WorkingArea;
+            double scale = GetDpiForWindow(Handle) / 96.0;
+            if (scale < 1.0) scale = 1.0;
+            int availWidth = Math.Max(900, (int)(area.Width / scale) - 80);
+            int availHeight = Math.Max(600, (int)(area.Height / scale) - 60);
+            int width = (int)Math.Round(Math.Min(1480, availWidth) * scale);
+            int height = (int)Math.Round(Math.Min(940, availHeight) * scale);
+            ClientSize = new Size(width, height);
+            int x = area.Left + Math.Max(0, (area.Width - Width) / 2);
+            int y = area.Top + Math.Max(0, (area.Height - Height) / 2);
+            Location = new Point(x, y);
+        }
+
+        private void ShowSplash(string text)
+        {
+            if (IsDisposed) return;
+            _splash.Text = text;
+            _splash.Visible = true;
+            _splash.BringToFront();
+        }
+
+        private int StartServer()
+        {
+            string nodePath = Path.Combine(_appDir, "runtime", "node.exe");
+            if (!File.Exists(nodePath)) nodePath = Path.Combine(_appDir, "node.exe");
+            string serverPath = Path.Combine(_appDir, "server.mjs");
+            if (!File.Exists(nodePath)) throw new FileNotFoundException("缺少 runtime\\node.exe，请重新解压完整的 HPlayer。");
+            if (!File.Exists(serverPath)) throw new FileNotFoundException("缺少 server.mjs，请重新解压完整的 HPlayer。");
+
+            int port = FindFreePort();
+            Directory.CreateDirectory(HostLog.Dir);
+            string logPath = HostLog.PathFor("server.log");
+            try
+            {
+                var info = new FileInfo(logPath);
+                if (info.Exists && info.Length > 2 * 1024 * 1024) info.Delete();
+            }
+            catch { }
+            _serverLog = new StreamWriter(new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false));
+            _serverLog.AutoFlush = true;
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = nodePath,
+                Arguments = "\"" + serverPath + "\" --no-open",
+                WorkingDirectory = _appDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            psi.EnvironmentVariables["HPLAYER_PORT"] = port.ToString();
+            psi.EnvironmentVariables["HPLAYER_NO_OPEN"] = "1";
+            psi.EnvironmentVariables["HPLAYER_HOST_PIPE"] = "1";
+
+            var node = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            node.OutputDataReceived += (s, e) => AppendServerLog(e.Data);
+            node.ErrorDataReceived += (s, e) => AppendServerLog(e.Data);
+            if (!node.Start()) throw new InvalidOperationException("无法启动本地媒体服务。");
+            _node = node;
+            node.BeginOutputReadLine();
+            node.BeginErrorReadLine();
+
+            var deadline = DateTime.UtcNow.AddSeconds(25);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (node.HasExited) throw new InvalidOperationException("本地媒体服务已退出。\r\n" + ServerLogTail());
+                if (IsReady(port)) return port;
+                Thread.Sleep(120);
+            }
+            throw new TimeoutException("本地媒体服务启动超时。\r\n" + ServerLogTail());
+        }
+
+        private void AppendServerLog(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            lock (_logGate)
+            {
+                _recentServerLog.Enqueue(line);
+                while (_recentServerLog.Count > 80) _recentServerLog.Dequeue();
+                try { if (_serverLog != null) _serverLog.WriteLine(line); } catch { }
+            }
+        }
+
+        private string ServerLogTail()
+        {
+            lock (_logGate)
+            {
+                var sb = new StringBuilder();
+                foreach (string line in _recentServerLog) sb.AppendLine(line);
+                return sb.ToString().Trim();
+            }
+        }
+
+        private static bool IsReady(int port)
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/status");
+                req.Proxy = null;
+                req.Timeout = 1200;
+                req.ReadWriteTimeout = 1200;
+                req.KeepAlive = false;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                    return resp.StatusCode == HttpStatusCode.OK;
+            }
+            catch { return false; }
+        }
+
+        private static int FindFreePort()
+        {
+            // 浏览器扩展会探测 43110-43119，优先使用固定段，端口段被占满才退回随机端口。
+            for (int port = 43110; port <= 43119; port++)
+            {
+                try
+                {
+                    var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, port);
+                    probe.Start();
+                    probe.Stop();
+                    return port;
+                }
+                catch (System.Net.Sockets.SocketException) { }
+            }
+            var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int fallback = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+            return fallback;
+        }
+
+        private void OnFormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_allowClose) return;
+            if (e.CloseReason == CloseReason.WindowsShutDown)
+            {
+                StopServer();
+                return;
+            }
+            e.Cancel = true;
+            Hide();
+            StopServer();
+            _allowClose = true;
+            Close();
+        }
+
+        private void StopServer()
+        {
+            var node = _node;
+            _node = null;
+            if (node == null) return;
+            try
+            {
+                if (!node.HasExited)
+                {
+                    try { node.StandardInput.Close(); } catch { }
+                    if (!node.WaitForExit(3000))
+                    {
+                        try
+                        {
+                            var kill = Process.Start(new ProcessStartInfo("taskkill", "/PID " + node.Id + " /T /F")
+                            {
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            });
+                            if (kill != null) kill.WaitForExit(3000);
+                        }
+                        catch { }
+                        try { node.WaitForExit(2500); } catch { }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Stop server failed: " + ex.Message);
+            }
+            finally
+            {
+                try { if (!node.HasExited) node.Kill(); } catch { }
+                try { node.Dispose(); } catch { }
+                lock (_logGate)
+                {
+                    try { if (_serverLog != null) _serverLog.Dispose(); } catch { }
+                    _serverLog = null;
+                }
+            }
+        }
+    }
+}
