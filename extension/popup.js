@@ -29,6 +29,10 @@ function describe(tab) {
     const parsed = new URL(url);
     const host = parsed.hostname;
     if (host === 'gofile.io' || host.endsWith('.gofile.io')) { type = 'gofile'; kind = 'Gofile'; }
+    else if (host === 'twiclip.app' || host.endsWith('.twiclip.app')) {
+      type = 'twiclip'; kind = 'Twiclip';
+      if (!parsed.searchParams.get('clip') && !/^\/(?:clip|tweet|video|media\/video)\//.test(parsed.pathname)) type = 'twiclip-other';
+    }
     else if (host === 'x.com' || host === 'twitter.com' || host.endsWith('.twitter.com')) {
       if (/\/status\/\d+/.test(parsed.pathname)) { type = 'tweet'; kind = '推文'; }
       else { type = 'twitter-other'; kind = 'X 页面'; }
@@ -37,6 +41,7 @@ function describe(tab) {
     }
     const handle = parsed.pathname.split('/').filter(Boolean).pop() || host;
     if (type === 'gofile') title = 'Gofile 目录 · ' + (handle || '');
+    if (type === 'twiclip') title = 'Twiclip 视频 · ' + (parsed.searchParams.get('clip') || handle || '');
     if (type === 'tweet') title = title.replace(/\s*\/\s*X$/, '');
   } catch (err) { /* keep defaults */ }
   return { url, type, kind, title };
@@ -47,7 +52,7 @@ async function loadServer() {
   if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'HPlayer 未运行');
   server = response;
   els.dot.className = 'status-dot on';
-  const suffix = response.version && response.version !== '0.8.0' ? ' · 建议更新到 0.8.0' : '';
+  const suffix = response.version && response.version !== '0.9.1' ? ' · 建议更新到 0.9.1' : '';
   els.serverText.textContent = '已连接 HPlayer v' + response.version + ' · ' + response.count + ' 项' + suffix;
   els.sourceSelect.replaceChildren();
   if (!response.sources.length) {
@@ -71,7 +76,7 @@ async function loadServer() {
 
 function canSend() {
   if (!server || !pageInfo) return false;
-  if (pageInfo.type === 'other' || pageInfo.type === 'twitter-other') return false;
+  if (pageInfo.type === 'other' || pageInfo.type === 'twitter-other' || pageInfo.type === 'twiclip-other') return false;
   return Boolean(els.sourceSelect.value);
 }
 
@@ -82,7 +87,9 @@ async function init() {
   els.pageKind.textContent = pageInfo.kind;
   els.pageTitle.textContent = pageInfo.title;
   els.pageUrl.textContent = pageInfo.url || '无法读取当前页面';
-  els.sendBtn.textContent = pageInfo.type === 'gofile' ? '收集 Gofile 目录' : pageInfo.type === 'tweet' ? '收集推文媒体' : '发送当前页面';
+  els.sendBtn.textContent = pageInfo.type === 'gofile' ? '收集 Gofile 目录'
+    : pageInfo.type === 'twiclip' ? '收集 Twiclip 视频'
+      : pageInfo.type === 'tweet' ? '收集推文媒体' : '发送当前页面';
   const stored = await chrome.storage.local.get(['stackDefault']);
   els.stackCheck.checked = stored.stackDefault !== false;
   try { await loadServer(); }
@@ -96,7 +103,8 @@ async function init() {
   if (!canSend()) {
     els.sendBtn.disabled = true;
     if (pageInfo.type === 'twitter-other') setResult('这个 X 页面不是单条推文。打开推文详情页再发送，或复制媒体直链到 HPlayer。', true);
-    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、推文或媒体直链。也可以在 HPlayer 里按 U 粘贴链接。', true);
+    else if (pageInfo.type === 'twiclip-other') setResult('这个 Twiclip 页面还没有选中视频。打开某个视频的播放页后再发送。', true);
+    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、Twiclip 视频、推文或媒体直链。也可以在 HPlayer 里按 U 粘贴链接。', true);
   }
 }
 

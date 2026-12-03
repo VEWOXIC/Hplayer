@@ -4,7 +4,8 @@
   const host = location.hostname;
   const isGofile = host === 'gofile.io' || host.endsWith('.gofile.io');
   const isTwitter = host === 'x.com' || host === 'twitter.com' || host.endsWith('.twitter.com');
-  if (!isGofile && !isTwitter) return;
+  const isTwiclip = host === 'twiclip.app' || host.endsWith('.twiclip.app');
+  if (!isGofile && !isTwitter && !isTwiclip) return;
 
   function tweetUrl() {
     const match = location.pathname.match(/\/status\/(\d+)/);
@@ -67,6 +68,11 @@
 
   function urlsForPage() {
     if (isGofile) return { urls: [location.href], token: gofileToken() };
+    if (isTwiclip) {
+      const clip = new URLSearchParams(location.search).get('clip')
+        || (location.pathname.match(/^\/(?:clip|tweet|video|media\/video)\/([^/?#]+)/) || [])[1];
+      return { urls: clip ? [location.href] : [], token: '' };
+    }
     const url = tweetUrl();
     return { urls: url ? [url] : [], token: '' };
   }
@@ -74,12 +80,12 @@
   button.addEventListener('click', () => {
     const { urls, token } = urlsForPage();
     if (!urls.length) {
-      show('这个页面不是单条推文。打开某条推文的详情页，或在 HPlayer 里直接粘贴媒体直链。', true);
+      show(isTwiclip ? '这个 Twiclip 页面没有选中视频。打开某个视频的播放页后再发送。' : '这个页面不是单条推文。打开某条推文的详情页，或在 HPlayer 里直接粘贴媒体直链。', true);
       return;
     }
     button.disabled = true;
     label.textContent = '发送中…';
-    show(isGofile ? '正在读取目录并交给 HPlayer 下载…' : '正在解析推文里的媒体…');
+    show(isGofile ? '正在读取目录并交给 HPlayer 下载…' : isTwiclip ? '正在解析 Twiclip 视频…' : '正在解析推文里的媒体…');
     chrome.runtime.sendMessage({ type: 'grab', urls, gofileToken: token, stack: true }, (response) => {
       button.disabled = false;
       label.textContent = '发送到 HPlayer';

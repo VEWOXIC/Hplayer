@@ -334,6 +334,57 @@ async function resolveTwitterStatus(url) {
   return { title: 'Twitter ' + (text ? text.slice(0, 40) : id), kind: 'twitter', pageUrl: url, files };
 }
 
+function twiclipId(input) {
+  let parsed;
+  try { parsed = new URL(input); } catch (err) { return ''; }
+  let id = parsed.searchParams.get('clip') || '';
+  if (!id) {
+    const match = parsed.pathname.match(/\/(?:clip|tweet|video|media\/video)\/([^/?#]+)/i);
+    if (match) id = decodeURIComponent(match[1]);
+  }
+  id = String(id || '').trim();
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{3,80}$/.test(id) ? id : '';
+}
+
+async function probeMediaRange(url) {
+  const res = await fetchRetry(url, {
+    headers: { 'user-agent': UA, accept: '*/*', range: 'bytes=0-1' },
+    redirect: 'follow'
+  });
+  if (!res.ok && res.status !== 206) throw new Error('HTTP ' + res.status);
+  const type = String(res.headers.get('content-type') || '').split(';')[0].trim();
+  const range = String(res.headers.get('content-range') || '');
+  const total = Number(range.split('/').pop()) || Number(res.headers.get('content-length')) || 0;
+  try { await res.body.cancel(); } catch (err) { /* ignore */ }
+  return { type, size: total };
+}
+
+async function resolveTwiclip(pageUrl) {
+  const id = twiclipId(pageUrl);
+  if (!id) throw new Error('无法识别 Twiclip 链接：缺少 clip 参数');
+  const mediaUrl = 'https://twiclip.app/media/video/' + encodeURIComponent(id);
+  try {
+    const probe = await probeMediaRange(mediaUrl);
+    if (!/^(video|application\/octet-stream)/i.test(probe.type)) {
+      throw new Error('Twiclip 没有返回视频文件');
+    }
+    const short = id.slice(0, 8);
+    return {
+      title: 'Twiclip ' + short,
+      kind: 'twiclip',
+      pageUrl,
+      files: [{ url: mediaUrl, name: 'twiclip-' + short + '.mp4', size: probe.size, type: 'video/mp4' }]
+    };
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err || '未知错误');
+    if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network/i.test(msg)) {
+      throw new Error('Twiclip 网络请求失败（' + msg + '），请检查系统代理或稍后重试');
+    }
+    if (/HTTP 404/.test(msg)) throw new Error('Twiclip 视频不可用或已被删除（404）');
+    throw new Error('Twiclip 读取失败：' + msg);
+  }
+}
+
 async function resolveDirect(url) {
   const probe = await headRemote(url);
   const type = probe.type;
@@ -358,6 +409,8 @@ export async function resolveImportUrls(urls, options = {}) {
     } else if (host === 'x.com' || host === 'twitter.com' || host.endsWith('.twitter.com')) {
       group = await resolveTwitterStatus(url);
       if (!group) group = await resolveDirect(url);
+    } else if (host === 'twiclip.app' || host.endsWith('.twiclip.app')) {
+      group = await resolveTwiclip(url);
     } else {
       group = await resolveDirect(url);
     }

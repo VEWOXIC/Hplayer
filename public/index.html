@@ -173,7 +173,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.9.0</span>
+        <span id="versionLabel" class="version">v0.9.1</span>
       </div>
     </footer>
   </div>
@@ -221,8 +221,8 @@
         <div><p class="eyebrow">IMPORT</p><h2>从链接导入</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter 链接，或图片、视频直链。HPlayer 会下载到所选媒体源，Gofile 目录里的多个文件默认归拢为一个分组。</p>
-      <textarea id="importUrlInput" class="input import-links" rows="4" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789"></textarea>
+      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页，或图片、视频直链。HPlayer 会下载到所选媒体源，Gofile 目录里的多个文件默认归拢为一个分组。</p>
+      <textarea id="importUrlInput" class="input import-links" rows="4" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
       <div class="import-options">
         <label class="import-field"><span>目标媒体源</span><select id="importSourceSelect" class="select"></select></label>
         <label class="check-line"><input id="importStack" type="checkbox" checked><span>把同一来源的文件归拢为一个分组</span></label>
@@ -312,7 +312,7 @@
         <div><p class="eyebrow">BROWSER EXTENSION</p><h2>安装浏览器插件</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">插件可以让你在 Gofile 或 X/Twitter 页面一键把媒体发送到 HPlayer。Chrome 和 Edge 都不允许网页静默安装本地插件，这里会帮你打开扩展页和插件文件夹，只需最后手动确认一次。</p>
+      <p class="modal-desc">插件可以让你在 Gofile、X/Twitter 或 Twiclip 页面一键把媒体发送到 HPlayer。Chrome 和 Edge 都不允许网页静默安装本地插件，这里会帮你打开扩展页和插件文件夹，只需最后手动确认一次。</p>
       <ol class="extension-steps">
         <li><strong>打开扩展管理页</strong><span>下面按钮会按你选择的浏览器打开，并同时打开插件文件夹。</span></li>
         <li><strong>开启「开发者模式」</strong><span>在扩展页右上角打开开发者模式开关。</span></li>
