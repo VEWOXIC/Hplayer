@@ -15,7 +15,9 @@ const DATA_DIR = path.join(APP_ROOT, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'hplayer-thumbs');
-const VERSION = '0.8.0';
+const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
+const VERSION = '0.9.0';
+const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HPLAYER_NO_OPEN === '1';
 const NO_IDLE = process.env.HPLAYER_NO_IDLE === '1';
@@ -185,6 +187,9 @@ function defaultState() {
     stackCovers: {},
     manualGroups: [],
     mediaStats: {},
+    mediaHashes: {},
+    tags: [],
+    itemTags: {},
     lastPlayedId: null
   };
 }
@@ -252,6 +257,73 @@ function normalizeMediaStats(raw) {
   return out;
 }
 
+function normalizeTagColor(value) {
+  const text = String(value || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(text)) return text;
+  if (/^#[0-9a-f]{3}$/.test(text)) return '#' + text.slice(1).split('').map((ch) => ch + ch).join('');
+  return TAG_COLORS[0];
+}
+
+function normalizeTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  for (const value of raw) {
+    if (!value || typeof value !== 'object') continue;
+    const name = String(value.name || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    if (seenNames.has(lower)) continue;
+    let id = String(value.id || '').trim();
+    if (!/^t_[0-9a-f]{8,20}$/.test(id) || seenIds.has(id)) id = 't_' + shortHash(lower + Date.now() + Math.random());
+    seenIds.add(id);
+    seenNames.add(lower);
+    out.push({
+      id,
+      name,
+      color: normalizeTagColor(value.color),
+      createdAt: Math.max(0, Number(value.createdAt) || Date.now())
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function normalizeItemTags(raw, tags) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const valid = new Set(tags.map((tag) => tag.id));
+  for (const [mediaId, value] of Object.entries(raw)) {
+    if (!/^[0-9a-f]{8,20}$/.test(mediaId) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const next = {};
+    for (const [tagId, mode] of Object.entries(value)) {
+      if (!valid.has(tagId)) continue;
+      if (mode === 'manual' || mode === 'weak') next[tagId] = mode;
+    }
+    if (Object.keys(next).length) out[mediaId] = next;
+  }
+  return out;
+}
+
+function normalizeMediaHashes(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, value] of Object.entries(raw)) {
+    if (!/^[0-9a-f]{8,20}$/.test(id) || !value || typeof value !== 'object') continue;
+    const hash = String(value.hash || '').toLowerCase();
+    if (!/^[0-9a-f]{16}$/.test(hash)) continue;
+    out[id] = {
+      hash,
+      color: normalizeTagColor('#' + String(value.color || '').replace(/^#/, '')).slice(1),
+      width: Math.max(0, Math.round(Number(value.width) || 0)),
+      height: Math.max(0, Math.round(Number(value.height) || 0)),
+      at: Math.max(0, Number(value.at) || Date.now())
+    };
+  }
+  return out;
+}
+
 function normalizeState(raw) {
   const base = defaultState();
   const merged = deepMerge(base, raw || {});
@@ -269,6 +341,9 @@ function normalizeState(raw) {
   merged.splitItems = merged.splitItems && typeof merged.splitItems === 'object' ? merged.splitItems : {};
   merged.stackCovers = merged.stackCovers && typeof merged.stackCovers === 'object' ? merged.stackCovers : {};
   merged.mediaStats = normalizeMediaStats(merged.mediaStats);
+  merged.mediaHashes = normalizeMediaHashes(merged.mediaHashes);
+  merged.tags = normalizeTags(merged.tags);
+  merged.itemTags = normalizeItemTags(merged.itemTags, merged.tags);
   return merged;
 }
 
@@ -1303,6 +1378,8 @@ function publicState() {
     likes: state.likes,
     blocks: state.blocks,
     mediaStats: state.mediaStats,
+    tags: state.tags,
+    itemTags: state.itemTags,
     settings: state.settings,
     lastPlayedId: state.lastPlayedId,
     watchActive: watchers.size > 0
@@ -1885,6 +1962,12 @@ function remapStateAfterMove(idMap, pathMap, oldStacks) {
   const stats = {};
   for (const [id, value] of Object.entries(state.mediaStats || {})) stats[mapId(id)] = value;
   state.mediaStats = stats;
+  const itemTags = {};
+  for (const [id, value] of Object.entries(state.itemTags || {})) itemTags[mapId(id)] = value;
+  state.itemTags = itemTags;
+  const hashes = {};
+  for (const [id, value] of Object.entries(state.mediaHashes || {})) hashes[mapId(id)] = value;
+  state.mediaHashes = hashes;
   if (state.lastPlayedId) state.lastPlayedId = mapId(state.lastPlayedId);
   const split = {};
   for (const [id, value] of Object.entries(state.splitItems || {})) split[mapId(id)] = value;
@@ -2581,6 +2664,124 @@ async function handleApi(req, res, pathname, url) {
     if (currentLibrary) rebuildLibrary();
     return sendJson(res, 200, { state: publicState(), library: currentLibrary });
   }
+  if (pathname === '/api/tags' && method === 'GET') {
+    return sendJson(res, 200, { tags: state.tags, itemTags: state.itemTags });
+  }
+  if (pathname === '/api/tags' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const action = String(body.action || 'create');
+    if (action === 'create') {
+      if (state.tags.length >= 200) return sendJson(res, 400, { error: '标签数量已达上限（200 个）' });
+      let name;
+      try { name = normalizeTagName(body.name); }
+      catch (err) { return sendJson(res, 400, { error: err.message }); }
+      if (tagByName(name)) return sendJson(res, 409, { error: '已经有同名标签：' + name });
+      const tag = { id: 't_' + crypto.randomBytes(5).toString('hex'), name, color: normalizeTagColor(body.color), createdAt: nowMs() };
+      state.tags.push(tag);
+      await saveState();
+      return sendJson(res, 200, { tag, tags: state.tags, itemTags: state.itemTags });
+    }
+    if (action === 'rename') {
+      const tag = state.tags.find((item) => item.id === String(body.id || ''));
+      if (!tag) return sendJson(res, 404, { error: '标签不存在' });
+      let name;
+      try { name = normalizeTagName(body.name); }
+      catch (err) { return sendJson(res, 400, { error: err.message }); }
+      const duplicate = tagByName(name, tag.id);
+      if (duplicate) return sendJson(res, 409, { error: '已经有同名标签：' + name });
+      tag.name = name;
+      if (body.color) tag.color = normalizeTagColor(body.color);
+      await saveState();
+      return sendJson(res, 200, { tag, tags: state.tags, itemTags: state.itemTags });
+    }
+    if (action === 'delete') {
+      const id = String(body.id || '');
+      const tag = state.tags.find((item) => item.id === id);
+      if (!tag) return sendJson(res, 404, { error: '标签不存在' });
+      state.tags = state.tags.filter((item) => item.id !== id);
+      let removed = 0;
+      for (const [mediaId, map] of Object.entries(state.itemTags || {})) {
+        if (map && map[id]) { delete map[id]; removed += 1; }
+        if (map && !Object.keys(map).length) delete state.itemTags[mediaId];
+      }
+      await saveState();
+      return sendJson(res, 200, { ok: true, removed, tags: state.tags, itemTags: state.itemTags });
+    }
+    if (action === 'clear-weak') {
+      const removed = clearWeakTags();
+      await saveState();
+      return sendJson(res, 200, { ok: true, removed, tags: state.tags, itemTags: state.itemTags });
+    }
+    return sendJson(res, 400, { error: '未知的标签操作' });
+  }
+  if (pathname === '/api/tags/assign' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const tag = state.tags.find((item) => item.id === String(body.tagId || ''));
+    if (!tag) return sendJson(res, 404, { error: '标签不存在' });
+    const rawIds = Array.isArray(body.ids) ? body.ids : [body.id];
+    const ids = [...new Set(rawIds.map((value) => String(value || '')))].filter((id) => id && itemById.has(id)).slice(0, 1000);
+    if (!ids.length) return sendJson(res, 400, { error: '媒体不存在' });
+    const value = !!body.value;
+    const mode = body.mode === 'weak' ? 'weak' : 'manual';
+    for (const id of ids) {
+      if (value) {
+        if (!state.itemTags[id]) state.itemTags[id] = {};
+        if (state.itemTags[id][tag.id] !== 'manual') state.itemTags[id][tag.id] = mode;
+      } else if (state.itemTags[id]) {
+        delete state.itemTags[id][tag.id];
+        if (!Object.keys(state.itemTags[id]).length) delete state.itemTags[id];
+      }
+    }
+    await saveState();
+    return sendJson(res, 200, { tag, tags: state.tags, itemTags: state.itemTags });
+  }
+  if (pathname === '/api/tags/auto' && method === 'POST') {
+    const result = applyWeakTags();
+    await saveState();
+    return sendJson(res, 200, result);
+  }
+  if (pathname === '/api/features' && method === 'GET') {
+    const imageCount = currentLibrary ? currentLibrary.items.filter((item) => item.kind === 'image').length : 0;
+    const indexed = currentLibrary
+      ? currentLibrary.items.filter((item) => item.kind === 'image' && state.mediaHashes[item.id]).length
+      : Object.keys(state.mediaHashes).length;
+    return sendJson(res, 200, { features: state.mediaHashes, imageCount, indexed });
+  }
+  if (pathname === '/api/features' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const raw = body && body.features;
+    const entries = Array.isArray(raw)
+      ? raw.filter((entry) => entry && entry.id).map((entry) => [String(entry.id), entry])
+      : Object.entries(raw && typeof raw === 'object' ? raw : {});
+    let saved = 0;
+    for (const [id, value] of entries.slice(0, 500)) {
+      if (!itemById.has(id) || !value || typeof value !== 'object') continue;
+      const hash = String(value.hash || '').toLowerCase();
+      if (!/^[0-9a-f]{16}$/.test(hash)) continue;
+      state.mediaHashes[id] = {
+        hash,
+        color: String(value.color || '').replace('#', '').toLowerCase().slice(0, 6),
+        width: Math.max(0, Math.round(Number(value.width) || 0)),
+        height: Math.max(0, Math.round(Number(value.height) || 0)),
+        at: nowMs()
+      };
+      saved += 1;
+    }
+    if (saved) await saveState();
+    return sendJson(res, 200, { saved, indexed: Object.keys(state.mediaHashes).length });
+  }
+  if (pathname === '/api/extension' && method === 'GET') {
+    return sendJson(res, 200, { path: EXTENSION_DIR, exists: fs.existsSync(path.join(EXTENSION_DIR, 'manifest.json')) });
+  }
+  if (pathname === '/api/extension/install' && method === 'POST') {
+    const body = await readJsonBody(req);
+    try {
+      const result = prepareExtensionInstall(String(body.browser || 'edge').toLowerCase());
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 404, { error: err.message || '无法准备插件安装' });
+    }
+  }
   if (pathname === '/api/thumbs' && method === 'DELETE') {
     const removed = await clearThumbFiles();
     return sendJson(res, 200, { ok: true, removed });
@@ -2615,6 +2816,99 @@ async function handleApi(req, res, pathname, url) {
     return handleSse(req, res);
   }
   return sendJson(res, 404, { error: '未知接口' });
+}
+
+function normalizeTagName(value) {
+  const name = String(value || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+  if (!name) throw new Error('标签名称不能为空');
+  return name;
+}
+
+function tagByName(name, exceptId) {
+  const lower = name.toLowerCase();
+  return state.tags.find((tag) => tag.id !== exceptId && tag.name.toLowerCase() === lower);
+}
+
+function clearWeakTags(tagId) {
+  let removed = 0;
+  for (const [mediaId, map] of Object.entries(state.itemTags || {})) {
+    if (!map || (tagId && !map[tagId])) continue;
+    for (const [id, mode] of Object.entries(map)) {
+      if (mode !== 'weak' || (tagId && id !== tagId)) continue;
+      delete map[id];
+      removed += 1;
+    }
+    if (!Object.keys(map).length) delete state.itemTags[mediaId];
+  }
+  return removed;
+}
+
+function hashDistance(a, b) {
+  try {
+    let value = BigInt('0x' + a) ^ BigInt('0x' + b);
+    let count = 0;
+    while (value) { value &= value - 1n; count += 1; }
+    return count;
+  } catch (err) { return 64; }
+}
+
+function colorDistance(a, b) {
+  const parse = (hex) => {
+    const text = String(hex || '').replace('#', '');
+    if (!/^[0-9a-f]{6}$/i.test(text)) return [0, 0, 0];
+    return [parseInt(text.slice(0, 2), 16), parseInt(text.slice(2, 4), 16), parseInt(text.slice(4, 6), 16)];
+  };
+  const [r1, g1, b1] = parse(a);
+  const [r2, g2, b2] = parse(b);
+  return Math.sqrt((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2);
+}
+
+function applyWeakTags() {
+  if (!currentLibrary) return { tags: state.tags, itemTags: state.itemTags, weak: 0, samples: 0 };
+  const images = currentLibrary.items.filter((item) => item.kind === 'image' && state.mediaHashes[item.id]);
+  clearWeakTags();
+  let samples = 0;
+  let weak = 0;
+  for (const tag of state.tags) {
+    const refs = [];
+    for (const [mediaId, map] of Object.entries(state.itemTags || {})) {
+      if (map && map[tag.id] === 'manual' && state.mediaHashes[mediaId]) refs.push(state.mediaHashes[mediaId]);
+    }
+    if (refs.length < 2) continue;
+    samples += refs.length;
+    for (const item of images) {
+      const own = state.mediaHashes[item.id];
+      const assigned = state.itemTags[item.id] && state.itemTags[item.id][tag.id];
+      if (assigned === 'manual') continue;
+      let best = { distance: 11, color: 101 };
+      for (const ref of refs) {
+        const distance = hashDistance(own.hash, ref.hash);
+        const color = colorDistance(own.color, ref.color);
+        if (distance < best.distance || (distance === best.distance && color < best.color)) best = { distance, color };
+        if (distance === 0 && color === 0) break;
+      }
+      if (best.distance <= 10 && best.color <= 100) {
+        if (!state.itemTags[item.id]) state.itemTags[item.id] = {};
+        state.itemTags[item.id][tag.id] = 'weak';
+        weak += 1;
+      }
+    }
+  }
+  return { tags: state.tags, itemTags: state.itemTags, weak, samples };
+}
+
+function prepareExtensionInstall(browser) {
+  const manifest = path.join(EXTENSION_DIR, 'manifest.json');
+  if (!fs.existsSync(manifest)) throw new Error('找不到浏览器插件文件，请确认 extension 文件夹完整');
+  const kind = browser === 'chrome' ? 'chrome' : 'edge';
+  const exe = browserCandidates(kind).find((candidate) => fs.existsSync(candidate));
+  let openedBrowser = false;
+  if (exe) {
+    const page = kind === 'chrome' ? 'chrome://extensions/' : 'edge://extensions/';
+    openedBrowser = spawnDetached(exe, ['--new-window', page]);
+  }
+  const openedFolder = spawnDetached('explorer.exe', [EXTENSION_DIR]);
+  return { ok: true, path: EXTENSION_DIR, browser: exe ? kind : 'none', openedBrowser, openedFolder };
 }
 
 const server = http.createServer(async (req, res) => {

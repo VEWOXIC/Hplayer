@@ -34,6 +34,7 @@ const RECENCY_LABELS = { random: '完全随机', newer: '更新优先', older: '
 const AFFINITY_LABELS = { random: '不参考观看统计', favorite: '常看的优先', rare: '少看的优先', skipped: '常跳过的优先', avoidskipped: '避开常跳过的' };
 const DURATION_RANGES = { short: [0, 15], medium: [15, 60], long: [60, 300], verylong: [300, Infinity] };
 const COMPAT_DISMISS_KEY = 'hplayer.hevc-banner-dismissed';
+const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 
 const state = {
   version: '0.1',
@@ -46,6 +47,11 @@ const state = {
   likes: {},
   blocks: {},
   mediaStats: {},
+  tags: [],
+  itemTags: {},
+  tagFilter: '',
+  tagColor: TAG_COLORS[0],
+  featureJob: null,
   settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
   recentRoots: [],
   query: '',
@@ -91,6 +97,11 @@ let stackPopoverCloseTimer = 0;
 let dragHint = null;
 let sse = null;
 let searchTimer = 0;
+let tagPopover = null;
+let tagPopoverList = null;
+let tagPopoverEntry = null;
+let tagPopoverTimer = 0;
+let tagPopoverCloseTimer = 0;
 
 const player = new Player({
   onSetting: (key, value) => setSetting(key, value, { quiet: true }),
@@ -104,7 +115,10 @@ const player = new Player({
   getStack: (item) => (item && item.stackId ? state.stackMap.get(item.stackId) : null),
   onMeta: (item, meta) => handleVideoMeta(item, meta),
   onStat: (item, event) => recordStat(item, event),
-  onOpenEdge: () => openInEdge()
+  onOpenEdge: () => openInEdge(),
+  onTagToggle: (item, tag, value) => toggleTagForItems([item], tag, value),
+  onTags: () => player.renderTags(),
+  onManageTags: () => { player.closePanels(); openTagsDialog(); }
 });
 
 function deepMerge(base, patch) {
@@ -150,7 +164,12 @@ function cacheEls() {
     'randomType', 'randomDuration', 'randomRecency', 'randomAffinity', 'randomStrength', 'randomStrengthValue',
     'randomLikedOnly', 'randomStackMode', 'settingGridSize', 'settingTheme', 'settingWatchFolder',
     'settingShowBlocked', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
-    'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn'
+    'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
+    'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList', 'tagPopoverManage',
+    'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
+    'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
+    'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
+    'extensionInstallBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
 }
 
@@ -193,6 +212,47 @@ function bindUi() {
   els.organizeBtn.addEventListener('click', () => toggleSelectMode());
   els.settingsBtn.addEventListener('click', () => openSettings());
   els.showBlockedBtn.addEventListener('click', () => setSetting('showBlocked', !state.settings.showBlocked));
+  els.tagsBtn.addEventListener('click', () => openTagsDialog());
+  els.tagFilter.addEventListener('change', () => {
+    state.tagFilter = els.tagFilter.value;
+    renderAll({ resetScroll: true });
+  });
+  els.manageTagsBtn.addEventListener('click', () => openTagsDialog());
+  els.tagPopoverManage.addEventListener('click', () => { closeTagPopover(0); openTagsDialog(); });
+  els.tagPopover.addEventListener('mouseenter', () => clearTimeout(tagPopoverCloseTimer));
+  els.tagPopover.addEventListener('mouseleave', () => scheduleCloseTagPopover());
+  els.createTagBtn.addEventListener('click', () => createTag());
+  els.newTagName.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); createTag(); }
+  });
+  els.tagColorRow.addEventListener('click', (event) => {
+    const dot = event.target.closest('[data-tag-color]');
+    if (!dot) return;
+    state.tagColor = dot.getAttribute('data-tag-color');
+    renderTagColors();
+  });
+  els.tagList.addEventListener('click', (event) => {
+    const rename = event.target.closest('[data-tag-rename]');
+    if (rename) { renameTag(rename.getAttribute('data-tag-rename')); return; }
+    const remove = event.target.closest('[data-tag-delete]');
+    if (remove) deleteTag(remove.getAttribute('data-tag-delete'));
+  });
+  els.autoTagBtn.addEventListener('click', () => analyzeTagFeatures());
+  els.clearWeakBtn.addEventListener('click', () => clearWeakTags());
+  els.stopTagIndexBtn.addEventListener('click', () => {
+    if (state.featureJob) state.featureJob.cancelled = true;
+    setTagProgress('正在停止…', null);
+  });
+  els.tagsDialog.addEventListener('click', (event) => {
+    if (event.target === els.tagsDialog) els.tagsDialog.close();
+  });
+  els.extensionInstallBtn.addEventListener('click', () => openExtensionDialog());
+  els.installEdgeExtBtn.addEventListener('click', () => installBrowserExtension('edge'));
+  els.installChromeExtBtn.addEventListener('click', () => installBrowserExtension('chrome'));
+  els.copyExtensionPath.addEventListener('click', () => copyText(els.extensionPath.textContent));
+  els.extensionDialog.addEventListener('click', (event) => {
+    if (event.target === els.extensionDialog) els.extensionDialog.close();
+  });
   els.compatEdgeBtn.addEventListener('click', () => openInEdge());
   els.compatDismissBtn.addEventListener('click', () => {
     try { localStorage.setItem(COMPAT_DISMISS_KEY, '1'); } catch (err) { /* ignore */ }
@@ -289,6 +349,7 @@ function bindUi() {
   els.clearThumbsBtn.addEventListener('click', () => clearThumbnails());
   els.resetAllBtn.addEventListener('click', () => resetAll());
 
+  ensureTagPopover();
   ensureStackPopover();
   ensureDragUi();
   bindBlankDrop();
@@ -308,6 +369,7 @@ function handleGlobalKey(event) {
   if (key === 'r' || key === 'R') { event.preventDefault(); shufflePlay(); return; }
   if (key === 'o' || key === 'O') { event.preventDefault(); openSourcesDialog(); return; }
   if (key === 'u' || key === 'U') { event.preventDefault(); openImportDialog(); return; }
+  if (key === 't' || key === 'T') { event.preventDefault(); openTagsDialog(); return; }
   if (key === 's' || key === 'S') { event.preventDefault(); openSettings(); return; }
   if (key === 'b' || key === 'B') { event.preventDefault(); setSetting('showBlocked', !state.settings.showBlocked); return; }
   if (key === 'Escape') {
@@ -315,14 +377,14 @@ function handleGlobalKey(event) {
     return;
   }
   if (key === '?') {
-    toast('快捷键：/ 搜索 · R 随机 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
+    toast('快捷键：/ 搜索 · R 随机 · T 标签 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
   }
 }
 
 async function init() {
   cacheEls();
   bindUi();
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, showBlocked: state.settings.showBlocked });
+  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
   setTheme(state.settings.theme);
   els.grid.dataset.size = state.settings.gridSize;
   setupObservers();
@@ -360,11 +422,13 @@ function applyServerState(serverState) {
   state.likes = serverState.likes && typeof serverState.likes === 'object' ? serverState.likes : {};
   state.blocks = serverState.blocks && typeof serverState.blocks === 'object' ? serverState.blocks : {};
   state.mediaStats = serverState.mediaStats && typeof serverState.mediaStats === 'object' ? serverState.mediaStats : {};
+  state.tags = Array.isArray(serverState.tags) ? serverState.tags.slice() : [];
+  state.itemTags = serverState.itemTags && typeof serverState.itemTags === 'object' ? serverState.itemTags : {};
   state.settings = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), serverState.settings || {});
   state.settings.random = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.random)), (serverState.settings && serverState.settings.random) || {});
   state.lastPlayedId = serverState.lastPlayedId || state.lastPlayedId;
   state.watchActive = !!serverState.watchActive;
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, showBlocked: state.settings.showBlocked });
+  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
   setTheme(state.settings.theme);
   updateFolderLabel();
   updateWatchStatus();
@@ -395,7 +459,7 @@ function syncSettingsUi() {
     button.classList.toggle('active', button.getAttribute('data-size') === s.gridSize);
   });
   els.versionLabel.textContent = 'v' + state.version;
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, showBlocked: s.showBlocked });
+  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: s.showBlocked });
 }
 
 function updateFolderLabel() {
@@ -482,7 +546,7 @@ function applyLibraryState(library) {
   updateCompatBanner();
   state.selected.clear();
   state.lastLibraryAt = Date.now();
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, showBlocked: state.settings.showBlocked });
+  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
   updateFolderLabel();
   updateWatchStatus();
   syncSettingsUi();
@@ -540,6 +604,7 @@ function buildEntries() {
     if (!showBlocked && state.blocks[item.id]) return false;
     if (likedOnly && !state.likes[item.id]) return false;
     if ((type === 'image' || type === 'video') && item.kind !== type) return false;
+    if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) return false;
     if (!matchesQuery(item, query)) return false;
     return true;
   });
@@ -627,6 +692,7 @@ function updateFilters() {
     button.classList.toggle('active', button.getAttribute('data-type') === state.type);
   });
   els.sortSelect.value = state.sort;
+  renderTagFilter();
   $$('#densityButtons [data-size]').forEach((button) => {
     button.classList.toggle('active', button.getAttribute('data-size') === state.settings.gridSize);
   });
@@ -765,6 +831,453 @@ function appendHevcBadge(badges, items, label) {
   badges.append(badge);
 }
 
+function tagModeOf(itemId, tagId) {
+  const map = state.itemTags[itemId];
+  return map && map[tagId] ? map[tagId] : '';
+}
+
+function tagsOfItems(items) {
+  const ids = items.map((item) => item.id);
+  const out = [];
+  for (const tag of state.tags) {
+    let manual = 0;
+    let weak = 0;
+    for (const id of ids) {
+      const mode = tagModeOf(id, tag.id);
+      if (mode === 'manual') manual += 1;
+      else if (mode === 'weak') weak += 1;
+    }
+    if (manual || weak) out.push({ tag, manual, weak, total: ids.length });
+  }
+  return out;
+}
+
+function renderCardTags(items) {
+  const found = tagsOfItems(items);
+  if (!found.length) return null;
+  const row = el('div', 'card-tags');
+  for (const info of found.slice(0, 2)) {
+    const chip = el('span', 'card-tag' + (info.manual ? '' : ' weak'), info.tag.name);
+    chip.style.setProperty('--tag-color', info.tag.color);
+    row.append(chip);
+  }
+  if (found.length > 2) row.append(el('span', 'card-tag-more', '+' + (found.length - 2)));
+  return row;
+}
+
+function renderTagFilter() {
+  if (!els.tagFilter) return;
+  const current = state.tagFilter;
+  const fragment = document.createDocumentFragment();
+  fragment.append(new Option('全部标签', ''));
+  for (const tag of state.tags) fragment.append(new Option(tag.name, tag.id));
+  els.tagFilter.replaceChildren(fragment);
+  if (current && state.tags.some((tag) => tag.id === current)) els.tagFilter.value = current;
+  else { state.tagFilter = ''; els.tagFilter.value = ''; }
+}
+
+function makeTagChip(tag, items) {
+  const modes = items.map((item) => tagModeOf(item.id, tag.id));
+  const hasManual = modes.includes('manual');
+  const hasAny = hasManual || modes.includes('weak');
+  const button = el('button', 'tag-chip' + (hasAny ? ' on' : '') + (hasAny && !hasManual ? ' weak' : ''));
+  button.type = 'button';
+  button.style.setProperty('--tag-color', tag.color);
+  button.title = hasAny ? '再次点击取消标签' : '给这些媒体打上标签';
+  button.append(document.createTextNode(tag.name));
+  if (hasManual) button.append(el('span', 'tag-check', '✓'));
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const all = items.length > 0 && items.every((item) => tagModeOf(item.id, tag.id) === 'manual');
+    toggleTagForItems(items, tag, !all);
+  });
+  return button;
+}
+
+function renderTagChips(container, items, emptyText) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!state.tags.length) {
+    container.append(el('span', 'tag-empty', emptyText || '还没有标签，先去管理标签里创建'));
+    return;
+  }
+  for (const tag of state.tags) container.append(makeTagChip(tag, items));
+}
+
+async function toggleTagForItems(items, tag, value) {
+  if (!items || !items.length || !tag) return;
+  const ids = [...new Set(items.map((item) => item.id))];
+  try {
+    const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: !!value } });
+    applyTagsPayload(result);
+  } catch (err) {
+    toast(err.message || '无法更新标签', { type: 'error' });
+  }
+}
+
+function applyTagsPayload(payload) {
+  if (!payload) return;
+  if (Array.isArray(payload.tags)) state.tags = payload.tags.slice();
+  if (payload.itemTags && typeof payload.itemTags === 'object') state.itemTags = payload.itemTags;
+  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
+  refreshTagViews();
+}
+
+function refreshTagViews() {
+  for (const card of $$('.card', els.grid)) {
+    const info = card.querySelector('.card-info');
+    const entry = card._entry;
+    if (!info || !entry) continue;
+    const old = info.querySelector('.card-tags');
+    if (old) old.remove();
+    const row = renderCardTags(entry.items);
+    if (row) info.append(row);
+  }
+  if (els.tagsDialog && els.tagsDialog.open) {
+    renderTagList();
+    updateTagFeatureCount();
+  }
+  if (tagPopover && !tagPopover.hidden && tagPopoverEntry) renderTagChips(tagPopoverList, tagPopoverEntry.items);
+  if (player.isOpen) player.renderTags();
+  const previousFilter = state.tagFilter;
+  renderTagFilter();
+  if (state.tagFilter || (previousFilter && !state.tagFilter)) renderAll({ resetScroll: false });
+}
+
+function ensureTagPopover() {
+  if (tagPopover) return;
+  tagPopover = els.tagPopover || document.getElementById('tagPopover');
+  tagPopoverList = els.tagPopoverList || document.getElementById('tagPopoverList');
+}
+
+function scheduleTagPopover(card, entry) {
+  ensureTagPopover();
+  clearTimeout(tagPopoverTimer);
+  clearTimeout(tagPopoverCloseTimer);
+  if (!tagPopover || !state.tags.length) return;
+  tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 480);
+}
+
+function openTagPopover(card, entry) {
+  ensureTagPopover();
+  if (!tagPopover || !card || !card.isConnected || state.drag) return;
+  tagPopoverEntry = entry;
+  renderTagChips(tagPopoverList, entry.items);
+  tagPopover.hidden = false;
+  const rect = card.getBoundingClientRect();
+  const width = tagPopover.offsetWidth || 212;
+  const height = tagPopover.offsetHeight || 120;
+  let left = rect.right + 12;
+  if (left + width > window.innerWidth - 10) left = rect.left - width - 12;
+  if (left < 10) left = Math.max(10, window.innerWidth - width - 10);
+  let top = rect.top + 8;
+  if (top + height > window.innerHeight - 10) top = Math.max(10, window.innerHeight - height - 10);
+  tagPopover.style.left = Math.round(left) + 'px';
+  tagPopover.style.top = Math.round(top) + 'px';
+}
+
+function scheduleCloseTagPopover() {
+  clearTimeout(tagPopoverTimer);
+  clearTimeout(tagPopoverCloseTimer);
+  tagPopoverCloseTimer = setTimeout(() => closeTagPopover(), 260);
+}
+
+function closeTagPopover(delay = 0) {
+  clearTimeout(tagPopoverTimer);
+  clearTimeout(tagPopoverCloseTimer);
+  const hide = () => {
+    if (tagPopover) tagPopover.hidden = true;
+    tagPopoverEntry = null;
+  };
+  if (delay > 0) tagPopoverCloseTimer = setTimeout(hide, delay);
+  else hide();
+}
+
+function renderTagColors() {
+  if (!els.tagColorRow) return;
+  els.tagColorRow.replaceChildren();
+  for (const color of TAG_COLORS) {
+    const dot = el('button', 'tag-color-dot' + (state.tagColor === color ? ' active' : ''));
+    dot.type = 'button';
+    dot.dataset.tagColor = color;
+    dot.style.setProperty('--dot-color', color);
+    dot.title = color;
+    els.tagColorRow.append(dot);
+  }
+}
+
+function renderTagList() {
+  if (!els.tagList) return;
+  els.tagList.replaceChildren();
+  if (!state.tags.length) {
+    els.tagList.append(el('p', 'hint', '还没有标签。先创建一个，再在卡片悬停面板或播放页里给媒体打标。'));
+    return;
+  }
+  for (const tag of state.tags) {
+    let manual = 0;
+    let weak = 0;
+    for (const map of Object.values(state.itemTags)) {
+      if (!map || !map[tag.id]) continue;
+      if (map[tag.id] === 'manual') manual += 1;
+      else weak += 1;
+    }
+    const row = el('div', 'tag-row');
+    row.style.setProperty('--tag-color', tag.color);
+    row.append(el('span', 'tag-row-dot'));
+    row.append(el('span', 'tag-row-name', tag.name));
+    row.append(el('span', 'tag-row-count', manual + (weak ? ' + ' + weak + ' 弱' : '') + ' 项'));
+    const actions = el('div', 'tag-row-actions');
+    const rename = el('button', 'tag-mini', '改名');
+    rename.type = 'button';
+    rename.dataset.tagRename = tag.id;
+    const remove = el('button', 'tag-mini danger', '删除');
+    remove.type = 'button';
+    remove.dataset.tagDelete = tag.id;
+    actions.append(rename, remove);
+    row.append(actions);
+    els.tagList.append(row);
+  }
+}
+
+async function createTag() {
+  const name = els.newTagName.value.trim();
+  if (!name) { els.newTagName.focus(); return; }
+  try {
+    const result = await api('/api/tags', { body: { action: 'create', name, color: state.tagColor } });
+    els.newTagName.value = '';
+    applyTagsPayload(result);
+    toast('已创建标签：' + result.tag.name);
+  } catch (err) {
+    toast(err.message || '无法创建标签', { type: 'error' });
+  }
+}
+
+async function renameTag(id) {
+  const tag = state.tags.find((item) => item.id === id);
+  if (!tag) return;
+  const name = window.prompt('新的标签名称', tag.name);
+  if (name === null) return;
+  try {
+    const result = await api('/api/tags', { body: { action: 'rename', id, name } });
+    applyTagsPayload(result);
+  } catch (err) {
+    toast(err.message || '无法重命名标签', { type: 'error' });
+  }
+}
+
+async function deleteTag(id) {
+  const tag = state.tags.find((item) => item.id === id);
+  if (!tag) return;
+  if (!window.confirm('删除标签「' + tag.name + '」？媒体文件和喜欢/屏蔽不会被删除。')) return;
+  try {
+    const result = await api('/api/tags', { body: { action: 'delete', id } });
+    applyTagsPayload(result);
+    toast('已删除标签：' + tag.name);
+  } catch (err) {
+    toast(err.message || '无法删除标签', { type: 'error' });
+  }
+}
+
+function openTagsDialog() {
+  closeTagPopover(0);
+  if (els.tagsDialog.open) return;
+  renderTagColors();
+  renderTagList();
+  updateTagFeatureCount();
+  els.tagsDialog.showModal();
+}
+
+async function updateTagFeatureCount() {
+  if (!els.tagFeatureCount) return;
+  try {
+    const data = await api('/api/features');
+    if (data.features) state.mediaHashes = data.features;
+    els.tagFeatureCount.textContent = '已分析 ' + data.indexed + ' / ' + data.imageCount + ' 张图片';
+  } catch (err) { /* ignore */ }
+}
+
+function setTagProgress(text, percent) {
+  if (!els.tagProgress) return;
+  if (text === null) { els.tagProgress.hidden = true; return; }
+  els.tagProgress.hidden = false;
+  if (els.stopTagIndexBtn) els.stopTagIndexBtn.hidden = !state.featureJob;
+  els.tagProgressText.textContent = text;
+  if (percent !== null && percent !== undefined) els.tagBarFill.style.width = clamp(percent, 0, 100) + '%';
+}
+
+async function computeTagFeature(item) {
+  const url = await getThumb(item);
+  if (!url) return null;
+  const response = await fetch(url);
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob, { resizeWidth: 9, resizeHeight: 8, resizeQuality: 'low', imageOrientation: 'from-image' });
+  } catch (err) {
+    bitmap = await createImageBitmap(blob);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 9;
+  canvas.height = 8;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, 9, 8);
+  if (bitmap.close) bitmap.close();
+  const pixels = ctx.getImageData(0, 0, 9, 8).data;
+  const gray = [];
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (let i = 0; i < 72; i += 1) {
+    const index = i * 4;
+    const value = 0.299 * pixels[index] + 0.587 * pixels[index + 1] + 0.114 * pixels[index + 2];
+    gray.push(value);
+    r += pixels[index];
+    g += pixels[index + 1];
+    b += pixels[index + 2];
+  }
+  let hash = '';
+  for (let y = 0; y < 8; y += 1) {
+    let byte = 0;
+    for (let x = 0; x < 8; x += 1) {
+      byte = (byte << 1) | (gray[y * 9 + x] > gray[y * 9 + x + 1] ? 1 : 0);
+    }
+    hash += byte.toString(16).padStart(2, '0');
+  }
+  const toHex = (value) => Math.round(value / 72).toString(16).padStart(2, '0');
+  return { id: item.id, hash, color: toHex(r) + toHex(g) + toHex(b), width: item.width || 0, height: item.height || 0 };
+}
+
+async function analyzeTagFeatures() {
+  if (state.featureJob) return;
+  if (!state.library) { toast('还没有媒体库', { type: 'error' }); return; }
+  if (!state.tags.length) { toast('先创建标签，再给至少 2 张相似图片打上同一个标签', { type: 'error' }); return; }
+  const manualCounts = {};
+  for (const modes of Object.values(state.itemTags || {})) {
+    for (const [tagId, mode] of Object.entries(modes || {})) {
+      if (mode === 'manual') manualCounts[tagId] = (manualCounts[tagId] || 0) + 1;
+    }
+  }
+  if (!Object.values(manualCounts).some((count) => count >= 2)) {
+    toast('至少给 2 张相似图片打上同一个标签，才能生成弱标签', { type: 'error' });
+    return;
+  }
+  const images = state.library.items.filter((item) => item.kind === 'image');
+  if (!images.length) { toast('媒体库里还没有图片', { type: 'error' }); return; }
+  try {
+    const data = await api('/api/features');
+    state.mediaHashes = data.features || {};
+  } catch (err) {
+    toast(err.message || '无法读取画面特征', { type: 'error' });
+    return;
+  }
+  const pending = images.filter((item) => !state.mediaHashes[item.id]);
+  if (!pending.length) {
+    setTagProgress('正在生成弱标签…', 100);
+    try {
+      const result = await api('/api/tags/auto', { method: 'POST' });
+      applyTagsPayload(result);
+      setTagProgress('分析完成，生成 ' + result.weak + ' 个弱标签', 100);
+      toast('生成 ' + result.weak + ' 个弱标签');
+    } catch (err) {
+      setTagProgress(null);
+      toast(err.message || '无法生成弱标签', { type: 'error' });
+    }
+    return;
+  }
+  const job = { cancelled: false, done: 0, total: pending.length };
+  state.featureJob = job;
+  let batch = [];
+  let cursor = 0;
+  setTagProgress('准备分析 ' + pending.length + ' 张图片…', 0);
+  const flush = async () => {
+    if (!batch.length) return;
+    const chunk = batch.splice(0, 40);
+    try {
+      const result = await api('/api/features', { method: 'POST', body: { features: chunk } });
+      if (result.saved) {
+        for (const feature of chunk) state.mediaHashes[feature.id] = { hash: feature.hash, color: feature.color, width: feature.width, height: feature.height, at: Date.now() };
+      }
+    } catch (err) { /* keep going */ }
+  };
+  const worker = async () => {
+    while (!job.cancelled) {
+      const item = pending[cursor];
+      cursor += 1;
+      if (!item) break;
+      try {
+        const feature = await computeTagFeature(item);
+        if (feature) batch.push(feature);
+      } catch (err) { /* skip broken thumb */ }
+      job.done += 1;
+      if (job.done % 5 === 0 || job.done === job.total) {
+        setTagProgress('分析画面 ' + job.done + ' / ' + job.total + '…', (job.done / job.total) * 100);
+      }
+      if (batch.length >= 40) await flush();
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  await flush();
+  state.featureJob = null;
+  if (job.cancelled) {
+    setTagProgress('已停止分析，已分析的内容已保存', null);
+    updateTagFeatureCount();
+    return;
+  }
+  setTagProgress('正在生成弱标签…', 100);
+  try {
+    const result = await api('/api/tags/auto', { method: 'POST' });
+    applyTagsPayload(result);
+    setTagProgress('分析完成，生成 ' + result.weak + ' 个弱标签', 100);
+    toast('分析完成：' + result.weak + ' 个弱标签');
+  } catch (err) {
+    setTagProgress(null);
+    toast(err.message || '无法生成弱标签', { type: 'error' });
+  }
+  updateTagFeatureCount();
+}
+
+async function clearWeakTags() {
+  if (!window.confirm('清除所有自动生成的弱标签？手动标签会保留。')) return;
+  try {
+    const result = await api('/api/tags', { body: { action: 'clear-weak' } });
+    applyTagsPayload(result);
+    toast('已清除 ' + result.removed + ' 个弱标签');
+  } catch (err) {
+    toast(err.message || '无法清除弱标签', { type: 'error' });
+  }
+}
+
+async function openExtensionDialog() {
+  els.extensionDialog.showModal();
+  els.extensionPath.textContent = 'extension';
+  try {
+    const data = await api('/api/extension');
+    if (data.path) els.extensionPath.textContent = data.path;
+  } catch (err) { /* ignore */ }
+}
+
+async function installBrowserExtension(browser) {
+  try {
+    const data = await api('/api/extension/install', { method: 'POST', body: { browser } });
+    if (data.path) els.extensionPath.textContent = data.path;
+    if (!data.openedBrowser) toast('没找到 ' + (browser === 'chrome' ? 'Chrome' : 'Edge') + '，请手动打开扩展页', { type: 'error' });
+    else toast('已打开扩展页和插件文件夹');
+  } catch (err) {
+    toast(err.message || '无法打开扩展页', { type: 'error' });
+  }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制路径');
+  } catch (err) {
+    toast('复制失败，请手动选择路径', { type: 'error' });
+  }
+}
+
 function createCard(entry, index) {
   const isStack = entry.type === 'stack';
   const item = entry.cover;
@@ -872,6 +1385,8 @@ function createCard(entry, index) {
     }
   }
   info.append(sub);
+  const tagsRow = renderCardTags(entry.items);
+  if (tagsRow) info.append(tagsRow);
   frame.append(info);
   card.append(frame);
 
@@ -886,6 +1401,7 @@ function createCard(entry, index) {
       toggleSelection(item);
       return;
     }
+    closeTagPopover(0);
     openEntry(entry);
   });
   card.addEventListener('keydown', (event) => {
@@ -928,6 +1444,7 @@ function createCard(entry, index) {
 
   let hoverTimer = 0;
   card.addEventListener('mouseenter', () => {
+    scheduleTagPopover(card, entry);
     if (isStack) {
       scheduleStackPopover(card, entry);
       return;
@@ -939,6 +1456,7 @@ function createCard(entry, index) {
   });
   card.addEventListener('mouseleave', () => {
     clearTimeout(hoverTimer);
+    scheduleCloseTagPopover();
     if (isStack) scheduleCloseStackPopover();
     stopHoverPreview(card);
   });
@@ -1181,7 +1699,7 @@ async function setSetting(path, value, options = {}) {
     els.randomStrength.value = String(value);
     els.randomStrengthValue.textContent = Math.round(Number(value) * 100) + '%';
   }
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, showBlocked: state.settings.showBlocked });
+  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
   if (path === 'showBlocked' || path === 'gridSize') renderAll({ resetScroll: false });
   if (path === 'watchFolder') updateWatchStatus();
   if (!options.quiet) updateStatus();

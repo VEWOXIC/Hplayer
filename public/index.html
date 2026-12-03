@@ -46,6 +46,8 @@
     <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="8" cy="8" r="1.4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
   </svg>
 
   <div id="app">
@@ -74,6 +76,9 @@
         </button>
         <button id="organizeBtn" class="icon-btn" title="整理分组">
           <svg class="icon"><use href="#i-merge"></use></svg>
+        </button>
+        <button id="tagsBtn" class="icon-btn" title="标签管理 (T)">
+          <svg class="icon"><use href="#i-tag"></use></svg>
         </button>
         <button id="showBlockedBtn" class="icon-btn toggle-btn" title="显示屏蔽媒体">
           <svg class="icon"><use href="#i-eye-off"></use></svg>
@@ -105,6 +110,9 @@
         <button class="chip" data-type="favorite"><svg class="icon"><use href="#i-heart"></use></svg>喜欢</button>
       </div>
       <div class="filter-right">
+        <select id="tagFilter" class="select tag-filter" title="按标签筛选">
+          <option value="">全部标签</option>
+        </select>
         <select id="sortSelect" class="select" title="排序">
           <option value="newest">最新优先</option>
           <option value="oldest">最旧优先</option>
@@ -165,12 +173,21 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.8.0</span>
+        <span id="versionLabel" class="version">v0.9.0</span>
       </div>
     </footer>
   </div>
 
   <div id="toastHost" class="toast-host"></div>
+
+  <div id="tagPopover" class="tag-popover" hidden>
+    <div class="tag-popover-head">
+      <strong>快速打标</strong>
+      <button id="tagPopoverManage" type="button" class="tag-manage-link">管理标签</button>
+    </div>
+    <div id="tagPopoverList" class="tag-chip-list"></div>
+    <p class="tag-popover-hint">点击切换；虚线是自动识别的弱标签</p>
+  </div>
 
   <div id="selectionBar" class="selection-bar" hidden>
     <div><strong id="selectionCount">0</strong> 项已选择</div>
@@ -223,6 +240,7 @@
       <div class="modal-foot">
         <span class="hint">需要下载外网资源；Gofile 可能限流，稍后重试即可</span>
         <div class="modal-foot-actions">
+          <button id="extensionInstallBtn" type="button" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>安装浏览器插件</button>
           <button id="importStartBtn" type="button" class="btn btn-primary" disabled>开始导入</button>
           <button class="btn btn-ghost" value="close">关闭</button>
         </div>
@@ -253,6 +271,60 @@
         <p id="mergeProgress" class="merge-progress" hidden></p>
       </section>
       <div class="modal-foot"><span class="hint">源列表和开关会自动保存</span><button class="btn btn-primary" value="close">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="tagsDialog" class="modal tags-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">TAGS</p><h2>标签</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">标签会同时用于手动整理和弱标签传播。给至少两张相似图片打同一个标签，再运行一次「分析并生成弱标签」，HPlayer 会把相近的画面自动标成虚线弱标签。</p>
+      <div class="tag-create-row">
+        <input id="newTagName" class="input" type="text" maxlength="24" placeholder="新标签名称，例如：夜景、猫、旅行" spellcheck="false">
+        <div id="tagColorRow" class="tag-color-row"></div>
+        <button id="createTagBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-plus"></use></svg>创建</button>
+      </div>
+      <div id="tagList" class="tag-list"></div>
+      <section class="tag-auto">
+        <div class="tag-auto-head">
+          <div><strong>自动弱标签</strong><span id="tagFeatureCount">尚未分析画面特征</span></div>
+          <div class="tag-auto-actions">
+            <button id="autoTagBtn" type="button" class="btn btn-primary btn-sm"><svg class="icon"><use href="#i-sparkles"></use></svg>分析并生成弱标签</button>
+            <button id="clearWeakBtn" type="button" class="btn btn-ghost btn-sm">清除弱标签</button>
+          </div>
+        </div>
+        <div id="tagProgress" class="tag-progress" hidden>
+          <div class="tag-bar"><span id="tagBarFill"></span></div>
+          <p id="tagProgressText"></p>
+          <button id="stopTagIndexBtn" type="button" class="btn btn-ghost btn-sm">停止分析</button>
+        </div>
+        <p class="hint">只在本地浏览器里提取 9×8 缩略特征，不上传图片；图片较多时会运行一段时间。</p>
+      </section>
+      <div class="modal-foot"><span class="hint">标签会跟随媒体源合并自动迁移</span><button class="btn btn-primary" value="close">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="extensionDialog" class="modal extension-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">BROWSER EXTENSION</p><h2>安装浏览器插件</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">插件可以让你在 Gofile 或 X/Twitter 页面一键把媒体发送到 HPlayer。Chrome 和 Edge 都不允许网页静默安装本地插件，这里会帮你打开扩展页和插件文件夹，只需最后手动确认一次。</p>
+      <ol class="extension-steps">
+        <li><strong>打开扩展管理页</strong><span>下面按钮会按你选择的浏览器打开，并同时打开插件文件夹。</span></li>
+        <li><strong>开启「开发者模式」</strong><span>在扩展页右上角打开开发者模式开关。</span></li>
+        <li><strong>加载解压缩的扩展</strong><span>点「加载解压缩的扩展」，选择下面这个文件夹。</span></li>
+      </ol>
+      <div class="extension-path"><code id="extensionPath">extension</code><button id="copyExtensionPath" type="button" class="btn btn-ghost btn-sm">复制路径</button></div>
+      <div class="extension-actions">
+        <button id="installEdgeExtBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-external"></use></svg>用 Edge 打开扩展页</button>
+        <button id="installChromeExtBtn" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-external"></use></svg>用 Chrome 打开</button>
+      </div>
+      <p class="hint">安装后插件会自动寻找 43110–43119 端口上的 HPlayer。也可以继续在 HPlayer 里按 U 粘贴链接。</p>
+      <div class="modal-foot"><span class="hint">只需要安装一次</span><button class="btn btn-primary" value="close">完成</button></div>
     </form>
   </dialog>
 
@@ -337,6 +409,7 @@
           <button id="resetGroupsBtn" type="button" class="btn btn-ghost btn-sm">重置所有分组</button>
           <button id="resetStateBtn" type="button" class="btn btn-ghost btn-sm">清空喜欢与屏蔽</button>
           <button id="resetStatsBtn" type="button" class="btn btn-ghost btn-sm">清空观看统计</button>
+          <button id="manageTagsBtn" type="button" class="btn btn-ghost btn-sm">管理标签</button>
           <button id="clearThumbsBtn" type="button" class="btn btn-ghost btn-sm">清空缩略图缓存</button>
           <button id="resetAllBtn" type="button" class="btn btn-danger btn-sm">清空全部本地数据</button>
         </section>
@@ -354,6 +427,7 @@
         <span id="playerIndex" class="player-index"></span>
       </div>
       <div class="player-top-actions">
+        <button id="playerTagBtn" class="player-icon-btn" title="标签 (T)"><svg class="icon"><use href="#i-tag"></use></svg></button>
         <button id="playerInfoBtn" class="player-icon-btn" title="媒体信息 (I)"><svg class="icon"><use href="#i-info"></use></svg></button>
         <button id="playerRandomBtn" class="player-icon-btn" title="随机偏好"><svg class="icon"><use href="#i-sparkles"></use></svg></button>
         <button id="playerFullscreenBtn" class="player-icon-btn" title="全屏 (F)"><svg class="icon"><use href="#i-fullscreen"></use></svg></button>
@@ -411,6 +485,7 @@
         <div><dt>尺寸</dt><dd id="infoSize"></dd></div>
         <div><dt>时长</dt><dd id="infoDuration"></dd></div>
         <div><dt>文件大小</dt><dd id="infoBytes"></dd></div>
+        <div><dt>标签</dt><dd id="infoTags"></dd></div>
         <div><dt>观看</dt><dd id="infoStats"></dd></div>
         <div><dt>日期</dt><dd id="infoDate"></dd></div>
         <div><dt>所属分组</dt><dd id="infoStack"></dd></div>
@@ -419,6 +494,13 @@
         <button id="playerRevealBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-folder"></use></svg>在资源管理器中显示</button>
         <button id="playerOpenBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>用默认程序打开</button>
       </div>
+    </aside>
+
+    <aside id="playerTags" class="player-panel tag-panel" hidden>
+      <div class="panel-head"><h3>标签</h3><button class="icon-btn panel-close" data-close-panel="tags"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+      <div id="playerTagList" class="tag-chip-list"></div>
+      <p id="playerTagEmpty" class="hint" hidden>还没有标签，点击下面的按钮创建。</p>
+      <div class="panel-foot"><button id="playerTagManageBtn" type="button" class="btn btn-ghost btn-sm">管理标签</button></div>
     </aside>
 
     <aside id="playerRandom" class="player-panel random-panel" hidden>

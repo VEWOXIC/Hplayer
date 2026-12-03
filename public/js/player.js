@@ -33,6 +33,11 @@ export class Player {
     this.blockBtn = byId('playerBlockBtn');
     this.infoPanel = byId('playerInfo');
     this.randomPanel = byId('playerRandom');
+    this.tagPanel = byId('playerTags');
+    this.tagBtn = byId('playerTagBtn');
+    this.tagList = byId('playerTagList');
+    this.tagEmpty = byId('playerTagEmpty');
+    this.tagManageBtn = byId('playerTagManageBtn');
     this.infoBtn = byId('playerInfoBtn');
     this.randomBtn = byId('playerRandomBtn');
     this.volume = byId('playerVolume');
@@ -56,6 +61,8 @@ export class Player {
     this.likes = {};
     this.blocks = {};
     this.stats = {};
+    this.tags = [];
+    this.itemTags = {};
     this.showBlocked = false;
     this.playToken = 0;
     this.itemCompleted = false;
@@ -72,6 +79,10 @@ export class Player {
     this.blockBtn.addEventListener('click', () => this.toggleBlock());
     byId('playerInfoBtn').addEventListener('click', () => this.togglePanel('info'));
     byId('playerRandomBtn').addEventListener('click', () => this.togglePanel('random'));
+    if (this.tagBtn) this.tagBtn.addEventListener('click', () => this.togglePanel('tags'));
+    if (this.tagManageBtn) this.tagManageBtn.addEventListener('click', () => {
+      if (this.callbacks.onManageTags) this.callbacks.onManageTags();
+    });
     byId('playerShuffleBtn').addEventListener('click', () => {
       if (this.callbacks.onShuffle) this.callbacks.onShuffle();
     });
@@ -129,16 +140,21 @@ export class Player {
     document.addEventListener('fullscreenchange', () => this.updateFullscreenUi());
   }
 
-  configure({ settings, likes, blocks, stats, showBlocked }) {
+  configure({ settings, likes, blocks, stats, tags, itemTags, showBlocked }) {
     if (settings) this.settings = settings;
     if (likes) this.likes = likes;
     if (blocks) this.blocks = blocks;
     if (stats) this.stats = stats;
+    if (Array.isArray(tags)) this.tags = tags;
+    if (itemTags && typeof itemTags === 'object') this.itemTags = itemTags;
     this.showBlocked = !!showBlocked;
     this.imageDuration = clamp(Number(settings && settings.imageDuration) || 5, 1, 120);
     this.syncSettings();
     this.refreshFlags();
-    if (this.item) this.renderInfo();
+    if (this.item) {
+      this.renderInfo();
+      this.renderTags();
+    }
   }
 
   syncSettings() {
@@ -224,6 +240,7 @@ export class Player {
     this.titleLabel.textContent = item.name;
     this.refreshFlags();
     this.renderInfo();
+    this.renderTags();
     this.renderBackdrop(item, token);
     this.progressFill.style.width = '0%';
     this.timeLabel.textContent = '0:00';
@@ -558,29 +575,68 @@ export class Player {
     byId('infoBytes').textContent = formatBytes(item.size);
     const stat = (this.stats && this.stats[item.id]) || {};
     byId('infoStats').textContent = '播放 ' + (stat.plays || 0) + ' · 主动打开 ' + (stat.opens || 0) + ' · 跳过 ' + (stat.skips || 0);
+    const tagLine = byId('infoTags');
+    if (tagLine) {
+      const assigned = [];
+      const map = this.itemTags[item.id] || {};
+      for (const tag of this.tags) {
+        if (map[tag.id] === 'manual') assigned.push(tag.name);
+        else if (map[tag.id] === 'weak') assigned.push(tag.name + '（弱）');
+      }
+      tagLine.textContent = assigned.length ? assigned.join('、') : (this.tags.length ? '未打标签' : '还没有创建标签');
+    }
     byId('infoDate').textContent = formatDate(item.birthtimeMs || item.mtimeMs) + '（' + formatRelative(item.birthtimeMs || item.mtimeMs) + '）';
     const stack = this.callbacks.getStack ? this.callbacks.getStack(item) : null;
     byId('infoStack').textContent = stack ? (stack.label || '分组') + ' · ' + stack.itemIds.length + ' 项' : '独立媒体';
   }
 
+  renderTags() {
+    if (!this.tagList || !this.item) return;
+    const item = this.item;
+    const map = this.itemTags[item.id] || {};
+    this.tagList.replaceChildren();
+    for (const tag of this.tags) {
+      const mode = map[tag.id] || '';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tag-chip' + (mode ? ' on' : '') + (mode === 'weak' ? ' weak' : '');
+      button.style.setProperty('--tag-color', tag.color);
+      button.title = mode === 'manual' ? '点击取消标签' : (mode === 'weak' ? '自动识别的弱标签，点击确认' : '给当前媒体打上标签');
+      button.textContent = tag.name;
+      if (mode === 'manual') {
+        const check = document.createElement('span');
+        check.className = 'tag-check';
+        check.textContent = '✓';
+        button.append(check);
+      }
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.callbacks.onTagToggle) this.callbacks.onTagToggle(item, tag, mode !== 'manual');
+      });
+      this.tagList.append(button);
+    }
+    if (this.tagEmpty) this.tagEmpty.hidden = this.tags.length > 0;
+  }
+
   togglePanel(name, force) {
     if (!name) return;
-    const panel = name === 'info' ? this.infoPanel : this.randomPanel;
-    const other = name === 'info' ? this.randomPanel : this.infoPanel;
+    const panels = { info: this.infoPanel, random: this.randomPanel, tags: this.tagPanel };
+    const buttons = { info: this.infoBtn, random: this.randomBtn, tags: this.tagBtn };
+    const panel = panels[name];
+    if (!panel) return;
     const shouldOpen = force === undefined ? panel.hidden : !!force;
     if (shouldOpen) {
       this.closePanels();
       panel.hidden = false;
-      this.infoBtn.classList.toggle('active', name === 'info');
-      this.randomBtn.classList.toggle('active', name === 'random');
+      if (buttons[name]) buttons[name].classList.add('active');
       this.showUi();
       if (name === 'info') this.renderInfo();
       if (name === 'random') this.syncSettings();
+      if (name === 'tags') this.renderTags();
     } else {
       panel.hidden = true;
-      if (other) other.hidden = true;
-      this.infoBtn.classList.remove('active');
-      this.randomBtn.classList.remove('active');
+      if (buttons[name]) buttons[name].classList.remove('active');
       this.scheduleHide();
     }
   }
@@ -588,8 +644,10 @@ export class Player {
   closePanels() {
     this.infoPanel.hidden = true;
     this.randomPanel.hidden = true;
+    if (this.tagPanel) this.tagPanel.hidden = true;
     this.infoBtn.classList.remove('active');
     this.randomBtn.classList.remove('active');
+    if (this.tagBtn) this.tagBtn.classList.remove('active');
   }
 
   changeRandom(key, value) {
@@ -605,7 +663,7 @@ export class Player {
     clearTimeout(this.hideTimer);
     this.hideTimer = setTimeout(() => {
       if (!this.isOpen || this.isPaused) return;
-      if (!this.infoPanel.hidden || !this.randomPanel.hidden) return;
+      if (!this.infoPanel.hidden || !this.randomPanel.hidden || (this.tagPanel && !this.tagPanel.hidden)) return;
       if (this.errorBox && !this.errorBox.hidden) return;
       this.root.classList.add('ui-hidden');
     }, 2800);
@@ -634,7 +692,7 @@ export class Player {
     const key = event.key;
     if (key === 'Escape') {
       if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return true; }
-      if (!this.infoPanel.hidden || !this.randomPanel.hidden) { this.closePanels(); return true; }
+      if (!this.infoPanel.hidden || !this.randomPanel.hidden || (this.tagPanel && !this.tagPanel.hidden)) { this.closePanels(); return true; }
       this.close(); return true;
     }
     if (key === ' ' || key === 'k' || key === 'K') { event.preventDefault(); this.togglePlay(); return true; }
@@ -644,12 +702,13 @@ export class Player {
     if (key === 'PageUp' || key === 'p' || key === 'P') { event.preventDefault(); this.prev(); return true; }
     if (key === 'ArrowUp' || key === ']' || key === '+' || key === '=') { event.preventDefault(); this.adjustImageDuration(1); return true; }
     if (key === 'ArrowDown' || key === '[' || key === '-' || key === '_') { event.preventDefault(); this.adjustImageDuration(-1); return true; }
-    if (key === '?') { toast('← → 快退/快进 5 秒 · Shift 15 秒 · PageUp/PageDown 上下一个 · +/- 图片停留', { duration: 4200 }); return true; }
+    if (key === '?') { toast('← → 快退/快进 5 秒 · Shift 15 秒 · PageUp/PageDown 上下一个 · +/- 图片停留 · T 标签', { duration: 4200 }); return true; }
     if (key === 'l' || key === 'L') { this.toggleLike(); return true; }
     if (key === 'x' || key === 'X') { this.toggleBlock(); return true; }
     if (key === 'm' || key === 'M') { this.toggleMute(); return true; }
     if (key === 'i' || key === 'I') { this.togglePanel('info'); return true; }
     if (key === 'r' || key === 'R') { this.togglePanel('random'); return true; }
+    if (key === 't' || key === 'T') { this.togglePanel('tags'); return true; }
     if (key === 'f' || key === 'F') { this.toggleFullscreen(); return true; }
     return false;
   }

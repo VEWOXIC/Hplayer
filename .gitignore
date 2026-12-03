@@ -3,6 +3,8 @@ test-media/
 test-source/
 node_modules/
 *.log
+.tmp-*
+*.tmp
 
 # Bundled Node runtime (large binary, keep locally for HPlayer.exe)
 runtime/node.exe
