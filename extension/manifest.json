@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "HPlayer 媒体归拢",
-  "version": "0.10.2",
-  "description": "把 Gofile 目录、X / Twitter、Twiclip 媒体或图片视频直链发送到本机 HPlayer。",
+  "version": "0.11.0",
+  "description": "把 Gofile 目录、X / Twitter、Twiclip、Telegram 频道媒体或图片视频直链发送到本机 HPlayer。",
   "permissions": [
     "activeTab",
     "scripting",
@@ -21,7 +21,11 @@
     "https://video.twimg.com/*",
     "https://pbs.twimg.com/*",
     "https://twiclip.app/*",
-    "https://*.twiclip.app/*"
+    "https://*.twiclip.app/*",
+    "https://t.me/*",
+    "https://telegram.me/*",
+    "https://web.telegram.org/*",
+    "https://*.telesco.pe/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -39,17 +43,40 @@
   "content_scripts": [
     {
       "matches": [
+        "https://web.telegram.org/*"
+      ],
+      "js": [
+        "telegram-main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
         "https://gofile.io/*",
         "https://*.gofile.io/*",
         "https://x.com/*",
         "https://twitter.com/*",
         "https://twiclip.app/*",
-        "https://*.twiclip.app/*"
+        "https://*.twiclip.app/*",
+        "https://t.me/*",
+        "https://telegram.me/*",
+        "https://web.telegram.org/*"
       ],
       "js": [
         "content.js"
       ],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "telegram-main.js"
+      ],
+      "matches": [
+        "https://web.telegram.org/*"
+      ]
     }
   ],
   "icons": {

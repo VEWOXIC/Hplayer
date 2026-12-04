@@ -3720,6 +3720,7 @@ function openImportDialog() {
 function importKindLabel(kind) {
   if (kind === 'gofile') return 'Gofile 目录';
   if (kind === 'twitter') return 'Twitter 媒体';
+  if (kind === 'telegram') return 'Telegram 媒体';
   return '直链';
 }
 
@@ -3799,6 +3800,10 @@ function updateImportProgress(job) {
     text = '已取消导入';
   } else if (job.phase === 'scanning') {
     text = '正在扫描媒体库…';
+  } else if (job.phase === 'receiving') {
+    text = '正在接收 Telegram 媒体 ' + Math.min(job.fileIndex + 1, job.fileCount) + '/' + job.fileCount + ' 个文件' +
+      (job.current ? ' · ' + job.current : '') +
+      (job.bytesDone ? ' · ' + formatBytes(job.bytesDone) : '');
   } else {
     text = '正在下载 ' + Math.min(job.groupIndex + 1, job.groupCount) + '/' + job.groupCount + ' 个来源 · ' +
       Math.min(job.fileIndex + 1, job.fileCount) + '/' + job.fileCount + ' 个文件' +

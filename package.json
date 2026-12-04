@@ -1,6 +1,6 @@
 {
   "name": "hplayer",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "description": "Lightweight local media browser and random player",
   "scripts": {
     "start": "node server.mjs",
-    "dev": "node server.mjs --no-open"
+    "dev": "node server.mjs --no-open",
+    "test": "node --test"
   }
 }

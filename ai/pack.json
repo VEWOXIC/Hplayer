@@ -1,6 +1,6 @@
 {
   "name": "HPlayer AI 语义模块",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "Local SigLIP2 image/video embeddings. No media leaves this machine.",
   "defaultModel": "siglip2-so400m-patch14-224",
   "models": {

@@ -134,6 +134,110 @@ async function runImport(message) {
   };
 }
 
+async function pickSource() {
+  const server = await findServer();
+  const sources = await getSources(server.base);
+  const enabled = sources.filter((source) => source.enabled);
+  if (!enabled.length) throw new Error('HPlayer 里还没有启用的媒体源');
+  const stored = await chrome.storage.local.get(['importSourceId']);
+  const source = enabled.find((item) => item.id === stored.importSourceId) || enabled[0];
+  return { server, source };
+}
+
+async function beginTelegramUpload(message) {
+  const groups = Array.isArray(message.groups) ? message.groups : [];
+  if (!groups.length) throw new Error('没有要上传的媒体');
+  const { server, source } = await pickSource();
+  const data = await fetchJson(server.base + '/api/import/upload/begin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groups, sourceId: source.id, stack: message.stack !== false })
+  }, 20000);
+  await chrome.storage.local.set({ importSourceId: source.id, lastImportAt: Date.now() });
+  return {
+    ok: true,
+    uploadId: data.uploadId,
+    base: server.base,
+    source: { id: source.id, name: source.name, path: source.path }
+  };
+}
+
+async function sendTelegramChunk(message) {
+  const uploadId = String(message.uploadId || '');
+  if (!uploadId) throw new Error('上传任务缺少 id');
+  const gi = Number(message.gi);
+  const fi = Number(message.fi);
+  const offset = Number(message.offset);
+  if (!Number.isInteger(gi) || !Number.isInteger(fi) || !Number.isInteger(offset) || offset < 0) {
+    throw new Error('上传位置不合法');
+  }
+  const binary = atob(String(message.data || ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  const server = await findServer();
+  const url = server.base + '/api/import/upload/chunk?uploadId=' + encodeURIComponent(uploadId) +
+    '&gi=' + gi + '&fi=' + fi + '&offset=' + offset;
+  const data = await fetchJson(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: bytes
+  }, 180000);
+  return { ok: true, received: data.received, size: data.size };
+}
+
+async function finishTelegramUpload(message) {
+  const uploadId = String(message.uploadId || '');
+  if (!uploadId) throw new Error('上传任务缺少 id');
+  const server = await findServer();
+  const data = await fetchJson(server.base + '/api/import/upload/finish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uploadId })
+  }, 180000);
+  return { ok: true, base: server.base, job: data.job };
+}
+
+async function abortTelegramUpload(message) {
+  const uploadId = String(message.uploadId || '');
+  if (!uploadId) return { ok: true };
+  try {
+    const server = await findServer();
+    await fetchJson(server.base + '/api/import/upload/abort', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uploadId })
+    }, 15000);
+  } catch (err) { /* 任务可能已经结束 */ }
+  return { ok: true };
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port || port.name !== 'hplayer-upload') return;
+  port.onMessage.addListener((message) => {
+    const replyTo = message && message.replyTo;
+    const reply = (payload) => {
+      try { port.postMessage(Object.assign({ replyTo }, payload)); } catch (err) { /* port closed */ }
+    };
+    if (!message || !message.cmd) {
+      reply({ ok: false, error: '未知的上传指令' });
+      return;
+    }
+    let task;
+    if (message.cmd === 'begin') task = beginTelegramUpload(message);
+    else if (message.cmd === 'chunk') task = sendTelegramChunk(message);
+    else if (message.cmd === 'finish') task = finishTelegramUpload(message);
+    else if (message.cmd === 'abort') task = abortTelegramUpload(message);
+    else {
+      reply({ ok: false, error: '未知的上传指令' });
+      return;
+    }
+    task.then(reply).catch((err) => {
+      cachedServer = null;
+      reply({ ok: false, error: err.message || '上传失败' });
+    });
+  });
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
   if (message.type === 'ping') {
@@ -149,6 +253,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       })
       .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+  if (message.type === 'telegram-collect') {
+    const tabId = message.tabId || (sender.tab ? sender.tab.id : 0);
+    if (!tabId) {
+      sendResponse({ ok: false, error: '无法定位当前标签页' });
+      return false;
+    }
+    chrome.tabs.sendMessage(tabId, { type: 'hplayer-collect-current', stack: message.stack !== false })
+      .then((result) => sendResponse(result || { ok: false, error: '页面没有响应' }))
+      .catch((err) => sendResponse({ ok: false, error: '无法在当前页面收集媒体，请刷新页面后重试（' + (err.message || err) + '）' }));
     return true;
   }
   if (message.type === 'grab') {
