@@ -100,7 +100,15 @@ const state = {
   aiSearchItems: [],
   aiSearchQuery: '',
   aiMapData: null,
-  aiMapSelected: null
+  aiMapSelected: null,
+  semantic: {
+    active: false,
+    loading: false,
+    query: '',
+    rows: [],
+    error: '',
+    token: 0
+  }
 };
 
 const els = {};
@@ -172,7 +180,9 @@ function cacheEls() {
   [
     'welcome', 'emptyState', 'emptyTitle', 'emptyText', 'grid', 'gridSentinel', 'loadingMore',
     'welcomePickBtn', 'welcomePathBtn', 'emptyPickBtn', 'emptyRefreshBtn', 'folderBtn', 'folderLabel',
-    'searchInput', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn', 'typeChips', 'sortSelect',
+    'searchInput', 'searchAiBtn', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
+    'semanticClearBtn', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn',
+    'typeChips', 'sortSelect',
     'densityButtons', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
@@ -206,6 +216,14 @@ function bindUi() {
   els.welcomePathBtn.addEventListener('click', () => openFolderDialog());
   els.emptyPickBtn.addEventListener('click', () => pickAndAddSource());
   els.emptyRefreshBtn.addEventListener('click', () => rescanSources());
+  els.emptySemanticClearBtn.addEventListener('click', () => clearSemanticSearch({ clearInput: true }));
+  els.searchAiBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    runSemanticSearch();
+  });
+  els.semanticClearBtn.addEventListener('click', () => clearSemanticSearch({ clearInput: true }));
+  els.semanticRetryBtn.addEventListener('click', () => runSemanticSearch(state.semantic.query || els.searchInput.value));
   els.browseFolderBtn.addEventListener('click', () => chooseFolderPath());
   els.scanFolderBtn.addEventListener('click', () => {
     const value = els.folderPathInput.value.trim();
@@ -306,6 +324,8 @@ function bindUi() {
   });
 
   els.searchInput.addEventListener('input', () => {
+    updateSearchAffordance();
+    if (state.semantic.active || state.semantic.loading || state.semantic.error) resetSemanticState();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.query = els.searchInput.value.trim();
@@ -314,17 +334,28 @@ function bindUi() {
   });
   els.searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      els.searchInput.value = '';
-      state.query = '';
-      renderAll({ resetScroll: true });
+      event.preventDefault();
+      clearSemanticSearch({ clearInput: true });
       els.searchInput.blur();
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      clearTimeout(searchTimer);
+      state.query = els.searchInput.value.trim();
+      runSemanticSearch(state.query);
     }
   });
 
   els.typeChips.addEventListener('click', (event) => {
     const button = event.target.closest('[data-type]');
     if (!button) return;
-    state.type = button.getAttribute('data-type');
+    const nextType = button.getAttribute('data-type');
+    if (state.semantic.active && nextType === 'stack') {
+      toast('语义搜索结果为单个媒体，不能按分组显示');
+      return;
+    }
+    state.type = nextType;
     renderAll({ resetScroll: true });
   });
   els.sortSelect.addEventListener('change', () => {
@@ -408,6 +439,10 @@ function handleGlobalKey(event) {
     return;
   }
   if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(0); return; }
+  if (event.key === 'Escape') {
+    const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog].find((dialog) => dialog && dialog.open);
+    if (sideDialog) { event.preventDefault(); sideDialog.close(); return; }
+  }
   if (event.key === 'Escape' && document.querySelector('dialog[open]')) return;
   if (isTypingTarget(event.target)) return;
   const key = event.key;
@@ -579,12 +614,16 @@ function showWelcome() {
   els.scanStatus.textContent = '';
 }
 
-function showEmpty(title, text) {
+function showEmpty(title, text, options = {}) {
   els.welcome.hidden = true;
   els.grid.hidden = true;
   els.gridSentinel.hidden = true;
+  const semantic = !!options.semantic;
   els.emptyTitle.textContent = title || '这里还没有媒体';
   els.emptyText.textContent = text || '换一个筛选条件，或者重新扫描文件夹。';
+  els.emptyPickBtn.hidden = semantic;
+  els.emptyRefreshBtn.hidden = semantic;
+  els.emptySemanticClearBtn.hidden = !semantic;
   els.emptyState.hidden = false;
 }
 
@@ -644,6 +683,108 @@ function matchesQuery(item, query) {
   return haystack.includes(query);
 }
 
+function updateSearchAffordance() {
+  if (!els.searchAiBtn || !els.searchInput) return;
+  const value = els.searchInput.value.trim();
+  const box = els.searchInput.closest('.search-box');
+  if (box) box.classList.toggle('has-query', !!value);
+  els.searchAiBtn.hidden = !value;
+  els.searchAiBtn.title = aiInstalled() ? '按画面语义搜索（回车）' : '按画面语义搜索（需要先安装 AI）';
+}
+
+function resetSemanticState() {
+  state.semantic.active = false;
+  state.semantic.loading = false;
+  state.semantic.query = '';
+  state.semantic.rows = [];
+  state.semantic.error = '';
+  state.semantic.token += 1;
+  updateSemanticBar();
+}
+
+function updateSemanticBar() {
+  if (!els.semanticBar) return;
+  const semantic = state.semantic;
+  const show = !!(semantic.active || semantic.loading || semantic.error);
+  els.semanticBar.hidden = !show;
+  if (!show) return;
+  els.semanticBar.classList.toggle('is-error', !!semantic.error);
+  els.semanticBar.classList.toggle('is-loading', !!semantic.loading);
+  const icon = els.semanticBar.querySelector('.semantic-icon .icon');
+  if (icon) icon.classList.toggle('spin', !!semantic.loading);
+  if (semantic.loading) {
+    els.semanticTitle.textContent = '正在按画面搜索「' + semantic.query + '」…';
+    els.semanticMeta.textContent = '正在理解这句话；第一次搜索需要先加载模型。';
+  } else if (semantic.error) {
+    els.semanticTitle.textContent = '语义搜索没有完成';
+    els.semanticMeta.textContent = semantic.error;
+  } else {
+    const count = semantic.rows.length;
+    els.semanticTitle.textContent = count ? '按画面找到 ' + count + ' 项' : '没有找到语义相近的画面';
+    els.semanticMeta.textContent = count
+      ? '查询「' + semantic.query + '」· 按相似度排序'
+      : '换一种更具体的描述试试，例如颜色、场景或物体。';
+  }
+  els.semanticRetryBtn.hidden = !semantic.error;
+  els.semanticClearBtn.textContent = semantic.active ? '返回普通浏览' : (semantic.loading ? '取消' : '关闭');
+}
+
+function clearSemanticSearch(options = {}) {
+  resetSemanticState();
+  if (options.clearInput !== false && els.searchInput) {
+    els.searchInput.value = '';
+    state.query = '';
+  }
+  updateSearchAffordance();
+  renderAll({ resetScroll: true });
+}
+
+async function runSemanticSearch(query) {
+  const text = String(query === undefined ? els.searchInput.value : query).trim();
+  if (!text) { els.searchInput.focus(); return; }
+  if (!state.library) { toast('先添加一个媒体源', { type: 'error' }); return; }
+  if (!aiEnabled()) {
+    toast('请先在设置里开启 AI 语义模块');
+    openAiDialog();
+    return;
+  }
+  if (!aiInstalled()) {
+    toast('请先在 AI 语义面板里安装运行环境和模型');
+    openAiDialog();
+    return;
+  }
+  const token = ++state.semantic.token;
+  state.semantic.query = text;
+  state.semantic.loading = true;
+  state.semantic.active = false;
+  state.semantic.error = '';
+  state.semantic.rows = [];
+  updateSemanticBar();
+  updateSearchAffordance();
+  try {
+    const data = await api('/api/ai/search', { body: { query: text } });
+    if (token !== state.semantic.token) return;
+    const rows = (data.items || []).filter(aiRowVisible);
+    state.semantic.loading = false;
+    state.semantic.active = true;
+    state.semantic.rows = rows;
+    if (state.type === 'stack') state.type = 'all';
+    updateSemanticBar();
+    updateSearchAffordance();
+    renderAll({ resetScroll: true });
+  } catch (err) {
+    if (token !== state.semantic.token) return;
+    const message = err.message || '语义搜索失败';
+    state.semantic.loading = false;
+    state.semantic.active = false;
+    state.semantic.error = message;
+    updateSemanticBar();
+    updateSearchAffordance();
+    renderAll({ resetScroll: false });
+    toast(message, { type: 'error' });
+  }
+}
+
 function buildEntries() {
   const library = state.library;
   if (!library) { state.entries = []; return; }
@@ -651,6 +792,26 @@ function buildEntries() {
   const query = state.query.toLowerCase();
   const showBlocked = !!state.settings.showBlocked;
   const likedOnly = type === 'favorite';
+  if (state.semantic.active) {
+    const entries = [];
+    const seen = new Set();
+    for (const row of state.semantic.rows) {
+      const item = state.itemMap.get(row.id);
+      if (!item || seen.has(item.id)) continue;
+      if (!showBlocked && state.blocks[item.id]) continue;
+      if (likedOnly && !state.likes[item.id]) continue;
+      if ((type === 'image' || type === 'video') && item.kind !== type) continue;
+      if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) continue;
+      seen.add(item.id);
+      entries.push({
+        type: 'item', key: 'item:' + item.id, item, items: [item], cover: item,
+        time: itemTime(item), name: item.name, size: item.size || 0, duration: item.duration || 0,
+        score: row.score
+      });
+    }
+    state.entries = entries;
+    return;
+  }
   const items = (library.items || []).filter((item) => {
     if (!showBlocked && state.blocks[item.id]) return false;
     if (likedOnly && !state.likes[item.id]) return false;
@@ -743,6 +904,8 @@ function updateFilters() {
     button.classList.toggle('active', button.getAttribute('data-type') === state.type);
   });
   els.sortSelect.value = state.sort;
+  els.sortSelect.disabled = !!state.semantic.active;
+  els.sortSelect.title = state.semantic.active ? '语义结果按画面相似度排序' : '排序';
   renderTagFilter();
   $$('#densityButtons [data-size]').forEach((button) => {
     button.classList.toggle('active', button.getAttribute('data-size') === state.settings.gridSize);
@@ -755,6 +918,13 @@ function updateEmpty() {
   if (!state.library) { showWelcome(); return; }
   els.welcome.hidden = true;
   if (!state.entries.length) {
+    if (state.semantic.active) {
+      const hint = state.semantic.rows.length
+        ? '当前筛选条件下没有结果，换一个类型或标签试试。'
+        : '换一种更具体的描述试试，例如颜色、场景或物体。';
+      showEmpty('没有找到语义相近的画面', hint, { semantic: true });
+      return;
+    }
     const sources = state.sources || [];
     const enabled = sources.filter((source) => source.enabled);
     if (!sources.length) {
@@ -794,6 +964,12 @@ function updateStatus() {
     return;
   }
   const sourceInfo = enabledSources > 1 ? ' · ' + enabledSources + ' 个源' : '';
+  if (state.semantic.active) {
+    const found = state.semantic.rows.length;
+    const suffix = entries !== found ? ' / ' + found : '';
+    els.statText.textContent = entries + ' 个语义结果' + suffix + ' · 按相似度排序' + sourceInfo;
+    return;
+  }
   if (entries !== total || state.query) {
     els.statText.textContent = entries + ' 个卡片 · ' + total + ' 项媒体 · ' + stacks + ' 组' + sourceInfo;
   } else {
@@ -1140,7 +1316,15 @@ function openTagsDialog() {
   renderTagColors();
   renderTagList();
   updateTagFeatureCount();
-  els.tagsDialog.showModal();
+  openSideDialog(els.tagsDialog);
+}
+
+function openSideDialog(dialog) {
+  if (!dialog) return;
+  for (const other of [els.tagsDialog, els.aiDialog, els.aiTagDialog]) {
+    if (other && other !== dialog && other.open) other.close();
+  }
+  if (!dialog.open) dialog.show();
 }
 
 async function updateTagFeatureCount() {
@@ -1414,6 +1598,7 @@ function applyAiStatusUi() {
   } else if (!state.aiInstalling) {
     els.aiProgress.hidden = true;
   }
+  updateSearchAffordance();
 }
 
 async function refreshAiStatus(options = {}) {
@@ -1448,10 +1633,11 @@ async function toggleAiEnabled(value) {
       state.aiPollTimer = 0;
       state.aiJob = null;
       toast('已关闭 AI 语义模块');
+      if (state.semantic.active || state.semantic.loading) clearSemanticSearch({ clearInput: true });
     } else {
       toast('已开启 AI 语义模块');
       if (!aiInstalled()) {
-        els.aiDialog.showModal();
+        openSideDialog(els.aiDialog);
         refreshAiStatus({ quiet: true });
       }
     }
@@ -1558,7 +1744,7 @@ async function cancelAiIndex() {
 
 function openAiDialog() {
   if (!els.aiDialog) return;
-  if (!els.aiDialog.open) els.aiDialog.showModal();
+  openSideDialog(els.aiDialog);
   refreshAiStatus({ quiet: true });
   if (state.aiJob && state.aiJob.status === 'running') pollAiJob();
 }
@@ -1670,7 +1856,7 @@ function openAiTagDialog(tagId) {
   els.aiTagAbove.textContent = '';
   els.aiTagPreviewList.replaceChildren();
   els.aiTagApplyBtn.disabled = true;
-  if (!els.aiTagDialog.open) els.aiTagDialog.showModal();
+  openSideDialog(els.aiTagDialog);
   loadAiTagPreview(null);
 }
 
@@ -2252,7 +2438,8 @@ function openEntry(entry) {
   recordOpen(item);
   const list = flattenEntries();
   const index = list.findIndex((candidate) => candidate.id === item.id);
-  player.open(list.length ? list : [item], Math.max(0, index), { source: '媒体库' });
+  const source = state.semantic.active ? '语义搜索 · ' + state.semantic.query : '媒体库';
+  player.open(list.length ? list : [item], Math.max(0, index), { source });
 }
 
 function flattenEntries() {

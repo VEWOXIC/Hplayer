@@ -61,9 +61,10 @@
         <span id="folderLabel">选择文件夹</span>
         <svg class="icon chevron"><use href="#i-chevron-down"></use></svg>
       </button>
-      <label class="search-box">
+      <label class="search-box" title="输入后按回车，可按画面语义搜索">
         <svg class="icon"><use href="#i-search"></use></svg>
-        <input id="searchInput" type="search" placeholder="搜索文件名或路径" autocomplete="off" spellcheck="false">
+        <input id="searchInput" type="search" placeholder="搜索文件名或路径，回车按画面搜索" autocomplete="off" spellcheck="false">
+        <button id="searchAiBtn" class="search-ai" type="button" title="按画面语义搜索（回车）" hidden><svg class="icon"><use href="#i-sparkles"></use></svg></button>
         <kbd>/</kbd>
       </label>
       <div class="top-actions">
@@ -132,6 +133,13 @@
       </div>
     </nav>
 
+    <div id="semanticBar" class="semantic-bar" hidden>
+      <div class="semantic-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
+      <div class="semantic-copy"><strong id="semanticTitle"></strong><span id="semanticMeta"></span></div>
+      <button id="semanticRetryBtn" type="button" class="btn btn-ghost btn-sm" hidden>重试</button>
+      <button id="semanticClearBtn" type="button" class="btn btn-ghost btn-sm">返回普通浏览</button>
+    </div>
+
     <main id="main">
       <section id="welcome" class="welcome" hidden>
         <div class="welcome-orbit"></div>
@@ -160,6 +168,7 @@
         <div class="empty-actions">
           <button id="emptyPickBtn" class="btn btn-primary">选择文件夹</button>
           <button id="emptyRefreshBtn" class="btn btn-ghost">重新扫描</button>
+          <button id="emptySemanticClearBtn" class="btn btn-ghost" hidden>返回普通浏览</button>
         </div>
       </section>
 
@@ -176,7 +185,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.10.0</span>
+        <span id="versionLabel" class="version">v0.10.1</span>
       </div>
     </footer>
   </div>
@@ -277,7 +286,7 @@
     </form>
   </dialog>
 
-  <dialog id="tagsDialog" class="modal tags-modal">
+  <dialog id="tagsDialog" class="modal tags-modal side-modal">
     <form method="dialog" class="modal-inner">
       <div class="modal-head">
         <div><p class="eyebrow">TAGS</p><h2>标签</h2></div>
@@ -331,7 +340,7 @@
     </form>
   </dialog>
 
-  <dialog id="aiDialog" class="modal ai-modal">
+  <dialog id="aiDialog" class="modal ai-modal side-modal">
     <form method="dialog" class="modal-inner">
       <div class="modal-head">
         <div><p class="eyebrow">LOCAL SEMANTICS</p><h2>AI 语义</h2></div>
@@ -379,7 +388,7 @@
     </form>
   </dialog>
 
-  <dialog id="aiTagDialog" class="modal ai-tag-modal">
+  <dialog id="aiTagDialog" class="modal ai-tag-modal side-modal">
     <form method="dialog" class="modal-inner">
       <div class="modal-head">
         <div><p class="eyebrow">AI TAG FILTER</p><h2 id="aiTagTitle">AI 筛选标签</h2></div>
