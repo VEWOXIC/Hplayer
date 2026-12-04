@@ -61,11 +61,15 @@
         <span id="folderLabel">选择文件夹</span>
         <svg class="icon chevron"><use href="#i-chevron-down"></use></svg>
       </button>
-      <label class="search-box">
-        <svg class="icon"><use href="#i-search"></use></svg>
-        <input id="searchInput" type="search" placeholder="搜索文件名或路径" autocomplete="off" spellcheck="false">
-        <kbd>/</kbd>
-      </label>
+      <div class="search-wrap">
+        <label class="search-box" title="输入时按文件名筛选，也可在建议里按画面语义搜索">
+          <svg class="icon"><use href="#i-search"></use></svg>
+          <input id="searchInput" type="search" placeholder="搜索文件名或路径" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="searchSuggest" aria-expanded="false">
+          <button id="searchAiBtn" class="search-ai" type="button" title="按画面语义搜索" hidden><svg class="icon"><use href="#i-sparkles"></use></svg></button>
+          <kbd>/</kbd>
+        </label>
+        <div id="searchSuggest" class="search-suggest" role="listbox" aria-label="搜索建议" hidden></div>
+      </div>
       <div class="top-actions">
         <button id="randomBtn" class="btn btn-primary" title="按偏好随机播放 (R)">
           <svg class="icon"><use href="#i-shuffle"></use></svg>
@@ -76,6 +80,9 @@
         </button>
         <button id="organizeBtn" class="icon-btn" title="整理分组">
           <svg class="icon"><use href="#i-merge"></use></svg>
+        </button>
+        <button id="aiBtn" class="icon-btn" title="AI 语义 (A)">
+          <svg class="icon"><use href="#i-sparkles"></use></svg>
         </button>
         <button id="tagsBtn" class="icon-btn" title="标签管理 (T)">
           <svg class="icon"><use href="#i-tag"></use></svg>
@@ -129,6 +136,18 @@
       </div>
     </nav>
 
+    <div id="semanticBar" class="semantic-bar" hidden>
+      <div class="semantic-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
+      <div class="semantic-copy"><strong id="semanticTitle"></strong><span id="semanticMeta"></span></div>
+      <label id="semanticThresholdWrap" class="semantic-threshold" title="只显示相似度高于这个门槛的结果">
+        <span>门槛</span>
+        <input id="semanticThreshold" type="range" min="25" max="95" step="5" value="60">
+        <b id="semanticThresholdValue">60%</b>
+      </label>
+      <button id="semanticRetryBtn" type="button" class="btn btn-ghost btn-sm" hidden>重试</button>
+      <button id="semanticClearBtn" type="button" class="btn btn-ghost btn-sm">返回普通浏览</button>
+    </div>
+
     <main id="main">
       <section id="welcome" class="welcome" hidden>
         <div class="welcome-orbit"></div>
@@ -157,6 +176,7 @@
         <div class="empty-actions">
           <button id="emptyPickBtn" class="btn btn-primary">选择文件夹</button>
           <button id="emptyRefreshBtn" class="btn btn-ghost">重新扫描</button>
+          <button id="emptySemanticClearBtn" class="btn btn-ghost" hidden>返回普通浏览</button>
         </div>
       </section>
 
@@ -173,7 +193,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.9.1</span>
+        <span id="versionLabel" class="version">v0.11.0</span>
       </div>
     </footer>
   </div>
@@ -221,15 +241,15 @@
         <div><p class="eyebrow">IMPORT</p><h2>从链接导入</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页，或图片、视频直链。HPlayer 会下载到所选媒体源，Gofile 目录里的多个文件默认归拢为一个分组。</p>
-      <textarea id="importUrlInput" class="input import-links" rows="4" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
+      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页、Telegram 公开频道（t.me/s/频道名）或帖子，或图片、视频直链。HPlayer 会下载到所选媒体源，同一目录、相册或同一条消息里的多个文件默认归拢为一个分组。已登录的 Telegram 私有聊天请在 web.telegram.org 用浏览器插件「收集当前媒体」。</p>
+      <textarea id="importUrlInput" class="input import-links" rows="5" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://t.me/s/telegram&#10;https://t.me/telegram/452&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
       <div class="import-options">
         <label class="import-field"><span>目标媒体源</span><select id="importSourceSelect" class="select"></select></label>
         <label class="check-line"><input id="importStack" type="checkbox" checked><span>把同一来源的文件归拢为一个分组</span></label>
       </div>
       <div class="import-actions">
         <button id="importResolveBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-search"></use></svg>解析链接</button>
-        <span class="hint">下载会写入该源的「HPlayer 导入」子文件夹</span>
+        <span class="hint">下载会写入该源的「HPlayer 导入」子文件夹；Telegram 私有频道需用插件</span>
       </div>
       <div id="importPreview" class="import-preview" hidden></div>
       <div id="importProgress" class="import-progress" hidden>
@@ -274,7 +294,7 @@
     </form>
   </dialog>
 
-  <dialog id="tagsDialog" class="modal tags-modal">
+  <dialog id="tagsDialog" class="modal tags-modal side-modal">
     <form method="dialog" class="modal-inner">
       <div class="modal-head">
         <div><p class="eyebrow">TAGS</p><h2>标签</h2></div>
@@ -325,6 +345,89 @@
       </div>
       <p class="hint">安装后插件会自动寻找 43110–43119 端口上的 HPlayer。也可以继续在 HPlayer 里按 U 粘贴链接。</p>
       <div class="modal-foot"><span class="hint">只需要安装一次</span><button class="btn btn-primary" value="close">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="aiDialog" class="modal ai-modal side-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">LOCAL SEMANTICS</p><h2>AI 语义</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">用 SigLIP2 在本地提取图片和视频的画面语义。第一次使用需要安装 AI 包和模型（约 4 GB），之后全部离线运行，不上传媒体。</p>
+      <section class="ai-status-box">
+        <div class="ai-status-main">
+          <span id="aiStatusDot" class="status-dot"></span>
+          <div><strong id="aiStatusTitle">AI 模块未开启</strong><p id="aiStatusText">按需安装，不会影响普通浏览和播放。</p></div>
+        </div>
+        <div class="ai-status-actions">
+          <button id="aiEnableBtn" type="button" class="btn btn-primary btn-sm">开启</button>
+          <button id="aiInstallBtn" type="button" class="btn btn-primary btn-sm" hidden>下载并安装</button>
+        </div>
+      </section>
+      <pre id="aiInstallLog" class="ai-install-log" hidden></pre>
+      <section class="ai-index-box">
+        <div class="ai-section-head"><div><strong>媒体语义索引</strong><span id="aiIndexCount">尚未建立</span></div>
+          <div class="ai-index-actions">
+            <button id="aiIndexBtn" type="button" class="btn btn-primary btn-sm">建立索引</button>
+            <button id="aiReindexBtn" type="button" class="btn btn-ghost btn-sm">强制重建</button>
+            <button id="aiCancelIndexBtn" type="button" class="btn btn-ghost btn-sm" hidden>停止</button>
+          </div>
+        </div>
+        <div id="aiProgress" class="tag-progress" hidden>
+          <div class="tag-bar"><span id="aiBarFill"></span></div>
+          <p id="aiProgressText"></p>
+        </div>
+        <p class="hint">图片提取 1 个向量；5 分钟以内的视频取 12 帧作为一个向量；更长视频会分段保留不同场景。</p>
+      </section>
+      <section class="ai-search-box">
+        <div class="ai-section-head"><div><strong>自然语言检索</strong><span>用一句话找画面</span></div></div>
+        <div class="ai-search-row">
+          <input id="aiSearchInput" class="input" type="search" placeholder="例如：夜晚的街道、海边日落、穿黑色衣服的人" spellcheck="false">
+          <button id="aiSearchBtn" type="button" class="btn btn-primary">搜索</button>
+        </div>
+        <div id="aiSearchResults" class="ai-result-list"></div>
+      </section>
+      <section class="ai-map-entry">
+        <div><strong>语义地图</strong><span>按画面相似度把媒体铺成一张图，圈选后可以直接随机播放。</span></div>
+        <button id="aiMapBtn" type="button" class="btn btn-ghost btn-sm">生成语义地图</button>
+      </section>
+      <div class="modal-foot"><span class="hint">模型、索引和标签全部保存在本机</span><button class="btn btn-primary" value="close">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="aiTagDialog" class="modal ai-tag-modal side-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">AI TAG FILTER</p><h2 id="aiTagTitle">AI 筛选标签</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">先用文本描述找出候选画面；手动样本达到 2 个后，会自动改用这些样本的视觉原型。拖动阈值可以控制强弱标签的范围。</p>
+      <p id="aiTagStats" class="ai-tag-stats">正在计算…</p>
+      <canvas id="aiTagHist" class="ai-tag-hist" width="620" height="130"></canvas>
+      <label class="field ai-threshold-row"><span>置信度阈值</span><span class="field-inline"><input id="aiTagThreshold" class="range" type="range" min="-1" max="1" step="0.005"><em id="aiTagThresholdValue">0.00</em></span></label>
+      <p id="aiTagAbove" class="hint"></p>
+      <div id="aiTagPreviewList" class="ai-result-list"></div>
+      <div class="modal-foot"><span class="hint">只会写入虚线弱标签，不会覆盖手动标签</span><button id="aiTagApplyBtn" type="button" class="btn btn-primary">应用为弱标签</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="aiMapDialog" class="modal ai-map-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">SEMANTIC MAP</p><h2>语义地图</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">距离越近代表画面越相似。点击点可以查看媒体，点击右侧簇可以选中一组，再直接随机播放这一簇。</p>
+      <div class="ai-map-layout">
+        <canvas id="aiMapCanvas" class="ai-map-canvas" width="760" height="560"></canvas>
+        <aside class="ai-map-side">
+          <div class="ai-section-head"><div><strong>画面簇</strong><span id="aiMapMeta"></span></div></div>
+          <div id="aiClusterList" class="ai-cluster-list"></div>
+          <button id="aiMapRandomBtn" type="button" class="btn btn-primary btn-sm" disabled>随机播放选中簇</button>
+        </aside>
+      </div>
+      <div class="modal-foot"><span id="aiMapHint" class="hint">生成地图需要先建立语义索引</span><button class="btn btn-ghost" value="close">关闭</button></div>
     </form>
   </dialog>
 
@@ -384,6 +487,12 @@
               <option value="all">组内全部播放</option>
             </select>
           </label>
+        </section>
+        <section class="setting-section ai-setting-section">
+          <h3>AI 语义</h3>
+          <label class="field switch-row"><span>启用本地语义模块</span><input id="settingAiEnabled" type="checkbox" class="switch"></label>
+          <p id="settingAiStatus" class="hint">按需安装，图片和视频不会离开本机。</p>
+          <button id="aiManageBtn" type="button" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-sparkles"></use></svg>打开 AI 面板</button>
         </section>
         <section class="setting-section">
           <h3>外观与行为</h3>
@@ -493,6 +602,7 @@
       <div class="panel-actions">
         <button id="playerRevealBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-folder"></use></svg>在资源管理器中显示</button>
         <button id="playerOpenBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>用默认程序打开</button>
+        <button id="playerSimilarBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-sparkles"></use></svg>找相似画面</button>
       </div>
     </aside>
 

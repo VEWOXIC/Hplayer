@@ -8,3 +8,9 @@ node_modules/
 
 # Bundled Node runtime (large binary, keep locally for HPlayer.exe)
 runtime/node.exe
+
+# Optional AI pack (downloaded locally)
+ai/runtime/
+ai/models/
+__pycache__/
+*.pyc

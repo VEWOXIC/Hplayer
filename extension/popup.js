@@ -36,6 +36,23 @@ function describe(tab) {
     else if (host === 'x.com' || host === 'twitter.com' || host.endsWith('.twitter.com')) {
       if (/\/status\/\d+/.test(parsed.pathname)) { type = 'tweet'; kind = '推文'; }
       else { type = 'twitter-other'; kind = 'X 页面'; }
+    } else if (host === 't.me' || host === 'telegram.me' || host === 'telegram.dog') {
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts[0] === 's' && parts[1]) {
+        type = 'telegram'; kind = 'Telegram 频道';
+        title = 'Telegram 频道 · ' + parts[1];
+      } else if (parts[0] && /^\d+$/.test(parts[1] || '')) {
+        type = 'telegram'; kind = 'Telegram 帖子';
+        title = 'Telegram 帖子 · ' + parts[0] + ' #' + parts[1];
+      } else if (parts[0] && !/^(c|joinchat|addstickers|share|s)$/.test(parts[0])) {
+        type = 'telegram'; kind = 'Telegram 频道';
+        title = 'Telegram 频道 · ' + parts[0];
+      } else {
+        type = 'telegram-other'; kind = 'Telegram';
+      }
+    } else if (host === 'web.telegram.org') {
+      type = 'telegram-web'; kind = 'Telegram Web';
+      title = tab && tab.title ? tab.title : 'Telegram Web';
     } else if (/\.(mp4|webm|mov|m4v|jpg|jpeg|png|webp|gif|avif|bmp)(\?|$)/i.test(parsed.pathname + parsed.search)) {
       type = 'direct'; kind = '直链';
     }
@@ -52,7 +69,8 @@ async function loadServer() {
   if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'HPlayer 未运行');
   server = response;
   els.dot.className = 'status-dot on';
-  const suffix = response.version && response.version !== '0.9.1' ? ' · 建议更新到 0.9.1' : '';
+  const expected = chrome.runtime.getManifest().version;
+  const suffix = response.version && response.version !== expected ? ' · 建议更新到 ' + expected : '';
   els.serverText.textContent = '已连接 HPlayer v' + response.version + ' · ' + response.count + ' 项' + suffix;
   els.sourceSelect.replaceChildren();
   if (!response.sources.length) {
@@ -76,7 +94,7 @@ async function loadServer() {
 
 function canSend() {
   if (!server || !pageInfo) return false;
-  if (pageInfo.type === 'other' || pageInfo.type === 'twitter-other' || pageInfo.type === 'twiclip-other') return false;
+  if (pageInfo.type === 'other' || pageInfo.type === 'twitter-other' || pageInfo.type === 'twiclip-other' || pageInfo.type === 'telegram-other') return false;
   return Boolean(els.sourceSelect.value);
 }
 
@@ -89,7 +107,9 @@ async function init() {
   els.pageUrl.textContent = pageInfo.url || '无法读取当前页面';
   els.sendBtn.textContent = pageInfo.type === 'gofile' ? '收集 Gofile 目录'
     : pageInfo.type === 'twiclip' ? '收集 Twiclip 视频'
-      : pageInfo.type === 'tweet' ? '收集推文媒体' : '发送当前页面';
+      : pageInfo.type === 'tweet' ? '收集推文媒体'
+        : pageInfo.type === 'telegram' ? '导入 Telegram 媒体'
+          : pageInfo.type === 'telegram-web' ? '收集当前媒体' : '发送当前页面';
   const stored = await chrome.storage.local.get(['stackDefault']);
   els.stackCheck.checked = stored.stackDefault !== false;
   try { await loadServer(); }
@@ -104,7 +124,8 @@ async function init() {
     els.sendBtn.disabled = true;
     if (pageInfo.type === 'twitter-other') setResult('这个 X 页面不是单条推文。打开推文详情页再发送，或复制媒体直链到 HPlayer。', true);
     else if (pageInfo.type === 'twiclip-other') setResult('这个 Twiclip 页面还没有选中视频。打开某个视频的播放页后再发送。', true);
-    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、Twiclip 视频、推文或媒体直链。也可以在 HPlayer 里按 U 粘贴链接。', true);
+    else if (pageInfo.type === 'telegram-other') setResult('这个 Telegram 页面暂不支持。可用公开频道页 t.me/s/<频道>、帖子页，或在 web.telegram.org 里点「收集当前媒体」。', true);
+    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、Twiclip 视频、推文、Telegram 频道或媒体直链。也可以在 HPlayer 里按 U 粘贴链接。', true);
   }
 }
 
@@ -116,8 +137,19 @@ els.sendBtn.addEventListener('click', async () => {
   els.sendBtn.disabled = true;
   const label = els.sendBtn.textContent;
   els.sendBtn.textContent = '发送中…';
-  setResult('正在解析，Gofile 目录可能需要几秒…');
+  setResult('正在解析，Gofile 目录和 Telegram 频道可能需要几秒…');
   try {
+    if (pageInfo.type === 'telegram-web') {
+      const response = await chrome.runtime.sendMessage({ type: 'telegram-collect', tabId: tab ? tab.id : 0, stack });
+      if (!response || !response.ok) throw new Error(response && response.error ? response.error : '收集失败');
+      const sourceName = els.sourceSelect.selectedOptions[0]
+        ? els.sourceSelect.selectedOptions[0].textContent.split(' · ')[0]
+        : '目标源';
+      setResult(response.started
+        ? '已开始读取当前 Telegram 页面里的媒体。进度和结果会显示在页面右下角，完成后自动写入「' + sourceName + '」。'
+        : (response.error || '页面正在读取媒体，请稍候…'));
+      return;
+    }
     const response = await chrome.runtime.sendMessage({
       type: 'grab', urls: [pageInfo.url], sourceId, stack, tabId: tab ? tab.id : 0
     });

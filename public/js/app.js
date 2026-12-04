@@ -25,6 +25,12 @@ const DEFAULT_SETTINGS = {
     strength: 0.55,
     likedOnly: false,
     stackMode: 'group'
+  },
+  ai: {
+    enabled: false,
+    model: 'siglip2-so400m-patch14-224',
+    indexImages: true,
+    indexVideos: true
   }
 };
 
@@ -81,7 +87,34 @@ const state = {
   importPollBusy: false,
   importNotified: false,
   metaQueue: new Map(),
-  metaTimer: 0
+  metaTimer: 0,
+  aiStatus: null,
+  aiInstalling: false,
+  aiInstallTimer: 0,
+  aiJob: null,
+  aiPollTimer: 0,
+  aiTagContext: null,
+  aiTagPreview: null,
+  aiTagToken: 0,
+  aiTagTimer: 0,
+  aiSearchItems: [],
+  aiSearchQuery: '',
+  aiMapData: null,
+  aiMapSelected: null,
+  semantic: {
+    active: false,
+    loading: false,
+    query: '',
+    rows: [],
+    all: new Map(),
+    scanned: 0,
+    total: 0,
+    topScore: 0,
+    cutoff: 0,
+    threshold: 0.6,
+    error: '',
+    token: 0
+  }
 };
 
 const els = {};
@@ -97,6 +130,11 @@ let stackPopoverCloseTimer = 0;
 let dragHint = null;
 let sse = null;
 let searchTimer = 0;
+let semanticStreamController = null;
+let semanticRenderTimer = 0;
+let searchSuggestState = { open: false, query: '', rows: [], active: -1 };
+const SEMANTIC_MAX_CANDIDATES = 600;
+const SEMANTIC_THRESHOLD_KEY = 'hplayer.semantic-threshold';
 let tagPopover = null;
 let tagPopoverList = null;
 let tagPopoverEntry = null;
@@ -118,7 +156,8 @@ const player = new Player({
   onOpenEdge: () => openInEdge(),
   onTagToggle: (item, tag, value) => toggleTagForItems([item], tag, value),
   onTags: () => player.renderTags(),
-  onManageTags: () => { player.closePanels(); openTagsDialog(); }
+  onManageTags: () => { player.closePanels(); openTagsDialog(); },
+  onSimilar: (item) => findSimilar(item)
 });
 
 function deepMerge(base, patch) {
@@ -152,7 +191,9 @@ function cacheEls() {
   [
     'welcome', 'emptyState', 'emptyTitle', 'emptyText', 'grid', 'gridSentinel', 'loadingMore',
     'welcomePickBtn', 'welcomePathBtn', 'emptyPickBtn', 'emptyRefreshBtn', 'folderBtn', 'folderLabel',
-    'searchInput', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn', 'typeChips', 'sortSelect',
+    'searchInput', 'searchAiBtn', 'searchSuggest', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
+    'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn',
+    'typeChips', 'sortSelect',
     'densityButtons', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
@@ -169,7 +210,14 @@ function cacheEls() {
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
-    'extensionInstallBtn'
+    'extensionInstallBtn',
+    'aiBtn', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
+    'aiInstallLog', 'aiIndexCount', 'aiIndexBtn', 'aiReindexBtn', 'aiCancelIndexBtn', 'aiProgress', 'aiBarFill',
+    'aiProgressText', 'aiSearchInput', 'aiSearchBtn', 'aiSearchResults', 'aiMapBtn',
+    'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
+    'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
+    'aiMapDialog', 'aiMapCanvas', 'aiMapMeta', 'aiClusterList', 'aiMapRandomBtn', 'aiMapHint',
+    'playerSimilarBtn', 'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
 }
 
@@ -179,6 +227,14 @@ function bindUi() {
   els.welcomePathBtn.addEventListener('click', () => openFolderDialog());
   els.emptyPickBtn.addEventListener('click', () => pickAndAddSource());
   els.emptyRefreshBtn.addEventListener('click', () => rescanSources());
+  els.emptySemanticClearBtn.addEventListener('click', () => clearSemanticSearch({ clearInput: true }));
+  els.searchAiBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    runSemanticSearch();
+  });
+  els.semanticClearBtn.addEventListener('click', () => clearSemanticSearch({ clearInput: true }));
+  els.semanticRetryBtn.addEventListener('click', () => runSemanticSearch(state.semantic.query || els.searchInput.value));
   els.browseFolderBtn.addEventListener('click', () => chooseFolderPath());
   els.scanFolderBtn.addEventListener('click', () => {
     const value = els.folderPathInput.value.trim();
@@ -213,6 +269,23 @@ function bindUi() {
   els.settingsBtn.addEventListener('click', () => openSettings());
   els.showBlockedBtn.addEventListener('click', () => setSetting('showBlocked', !state.settings.showBlocked));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
+  els.aiBtn.addEventListener('click', () => openAiDialog());
+  els.aiEnableBtn.addEventListener('click', () => toggleAiEnabled(true));
+  els.aiInstallBtn.addEventListener('click', () => installAi());
+  els.aiIndexBtn.addEventListener('click', () => startAiIndex(false));
+  els.aiReindexBtn.addEventListener('click', () => startAiIndex(true));
+  els.aiCancelIndexBtn.addEventListener('click', () => cancelAiIndex());
+  els.aiSearchBtn.addEventListener('click', () => runAiSearch());
+  els.aiSearchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); runAiSearch(); }
+  });
+  els.aiMapBtn.addEventListener('click', () => openAiMap());
+  els.aiTagThreshold.addEventListener('input', () => scheduleAiTagPreview());
+  els.aiTagApplyBtn.addEventListener('click', () => applyAiTag());
+  els.aiMapCanvas.addEventListener('click', (event) => handleAiMapClick(event));
+  els.aiMapRandomBtn.addEventListener('click', () => playAiMapCluster());
+  els.settingAiEnabled.addEventListener('change', () => toggleAiEnabled(els.settingAiEnabled.checked));
+  els.aiManageBtn.addEventListener('click', () => { if (els.settingsDialog.open) els.settingsDialog.close(); openAiDialog(); });
   els.tagFilter.addEventListener('change', () => {
     state.tagFilter = els.tagFilter.value;
     renderAll({ resetScroll: true });
@@ -234,6 +307,8 @@ function bindUi() {
   els.tagList.addEventListener('click', (event) => {
     const rename = event.target.closest('[data-tag-rename]');
     if (rename) { renameTag(rename.getAttribute('data-tag-rename')); return; }
+    const ai = event.target.closest('[data-tag-ai]');
+    if (ai) { openAiTagDialog(ai.getAttribute('data-tag-ai')); return; }
     const remove = event.target.closest('[data-tag-delete]');
     if (remove) deleteTag(remove.getAttribute('data-tag-delete'));
   });
@@ -260,25 +335,92 @@ function bindUi() {
   });
 
   els.searchInput.addEventListener('input', () => {
+    const value = els.searchInput.value;
+    updateSearchAffordance();
+    if (value.trim()) renderSearchSuggest(value.trim());
+    else closeSearchSuggest();
+    if (state.semantic.active || state.semantic.loading || state.semantic.error) resetSemanticState();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.query = els.searchInput.value.trim();
       renderAll({ resetScroll: true });
     }, 160);
   });
+  els.searchInput.addEventListener('focus', () => {
+    if (els.searchInput.value.trim()) renderSearchSuggest(els.searchInput.value.trim());
+  });
+  els.searchInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (document.activeElement === els.searchInput) return;
+      if (els.searchSuggest && els.searchSuggest.contains(document.activeElement)) return;
+      closeSearchSuggest();
+    }, 140);
+  });
   els.searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      els.searchInput.value = '';
-      state.query = '';
-      renderAll({ resetScroll: true });
+      if (searchSuggestState.open) {
+        event.preventDefault();
+        closeSearchSuggest();
+        return;
+      }
+      event.preventDefault();
+      clearSemanticSearch({ clearInput: true });
       els.searchInput.blur();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!searchSuggestState.open) renderSearchSuggest(els.searchInput.value.trim());
+      if (!searchSuggestState.open) return;
+      event.preventDefault();
+      moveSearchSuggest(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      clearTimeout(searchTimer);
+      if (searchSuggestState.open && searchSuggestState.active >= 0) {
+        activateSearchSuggestRow(searchSuggestState.active);
+        return;
+      }
+      applyRuleSearch(els.searchInput.value);
     }
   });
-
+  els.searchSuggest.addEventListener('mousedown', (event) => event.preventDefault());
+  els.searchSuggest.addEventListener('mouseover', (event) => {
+    const row = event.target.closest('[data-suggest-index]');
+    if (row) setSearchSuggestActive(Number(row.getAttribute('data-suggest-index')));
+  });
+  els.searchSuggest.addEventListener('click', (event) => {
+    const semanticRow = event.target.closest('[data-suggest-semantic]');
+    if (semanticRow) { triggerSemanticFromSuggest(searchSuggestState.query); return; }
+    const allRow = event.target.closest('[data-suggest-all]');
+    if (allRow) { applyRuleSearch(searchSuggestState.query); return; }
+    const row = event.target.closest('[data-suggest-index]');
+    if (row) activateSearchSuggestRow(Number(row.getAttribute('data-suggest-index')));
+  });
+  if (els.semanticThreshold) els.semanticThreshold.addEventListener('input', () => {
+    const value = clamp(Number(els.semanticThreshold.value) / 100, 0.25, 0.95);
+    state.semantic.threshold = value;
+    try { localStorage.setItem(SEMANTIC_THRESHOLD_KEY, String(value)); } catch (err) { /* ignore */ }
+    recomputeSemanticRows();
+    updateSemanticBar();
+    renderAll({ resetScroll: false });
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!searchSuggestState.open) return;
+    if (els.searchSuggest && els.searchSuggest.contains(event.target)) return;
+    if (els.searchInput && (event.target === els.searchInput || els.searchInput.contains(event.target))) return;
+    closeSearchSuggest();
+  });
   els.typeChips.addEventListener('click', (event) => {
     const button = event.target.closest('[data-type]');
     if (!button) return;
-    state.type = button.getAttribute('data-type');
+    const nextType = button.getAttribute('data-type');
+    if (state.semantic.active && nextType === 'stack') {
+      toast('语义搜索结果为单个媒体，不能按分组显示');
+      return;
+    }
+    state.type = nextType;
     renderAll({ resetScroll: true });
   });
   els.sortSelect.addEventListener('change', () => {
@@ -362,6 +504,10 @@ function handleGlobalKey(event) {
     return;
   }
   if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(0); return; }
+  if (event.key === 'Escape') {
+    const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog].find((dialog) => dialog && dialog.open);
+    if (sideDialog) { event.preventDefault(); sideDialog.close(); return; }
+  }
   if (event.key === 'Escape' && document.querySelector('dialog[open]')) return;
   if (isTypingTarget(event.target)) return;
   const key = event.key;
@@ -370,6 +516,7 @@ function handleGlobalKey(event) {
   if (key === 'o' || key === 'O') { event.preventDefault(); openSourcesDialog(); return; }
   if (key === 'u' || key === 'U') { event.preventDefault(); openImportDialog(); return; }
   if (key === 't' || key === 'T') { event.preventDefault(); openTagsDialog(); return; }
+  if (key === 'a' || key === 'A') { event.preventDefault(); openAiDialog(); return; }
   if (key === 's' || key === 'S') { event.preventDefault(); openSettings(); return; }
   if (key === 'b' || key === 'B') { event.preventDefault(); setSetting('showBlocked', !state.settings.showBlocked); return; }
   if (key === 'Escape') {
@@ -377,16 +524,20 @@ function handleGlobalKey(event) {
     return;
   }
   if (key === '?') {
-    toast('快捷键：/ 搜索 · R 随机 · T 标签 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
+    toast('快捷键：/ 搜索 · R 随机 · T 标签 · A AI 语义 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
   }
+}
+function loadSemanticThreshold() {
+  try {
+    const saved = Number(localStorage.getItem(SEMANTIC_THRESHOLD_KEY));
+    if (Number.isFinite(saved) && saved >= 0.25 && saved <= 0.95) state.semantic.threshold = saved;
+  } catch (err) { /* ignore */ }
 }
 
 async function init() {
   cacheEls();
+  loadSemanticThreshold();
   bindUi();
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
-  setTheme(state.settings.theme);
-  els.grid.dataset.size = state.settings.gridSize;
   setupObservers();
   setupSse();
   try {
@@ -411,6 +562,7 @@ async function init() {
   state.ready = true;
   syncSettingsUi();
   updateWatchStatus();
+  if (state.settings.ai && state.settings.ai.enabled) refreshAiStatus({ quiet: true });
 }
 
 function applyServerState(serverState) {
@@ -426,6 +578,7 @@ function applyServerState(serverState) {
   state.itemTags = serverState.itemTags && typeof serverState.itemTags === 'object' ? serverState.itemTags : {};
   state.settings = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), serverState.settings || {});
   state.settings.random = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.random)), (serverState.settings && serverState.settings.random) || {});
+  state.settings.ai = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.ai)), (serverState.settings && serverState.settings.ai) || {});
   state.lastPlayedId = serverState.lastPlayedId || state.lastPlayedId;
   state.watchActive = !!serverState.watchActive;
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
@@ -452,6 +605,8 @@ function syncSettingsUi() {
   els.settingTheme.value = s.theme || 'dark';
   els.settingWatchFolder.checked = !!s.watchFolder;
   els.settingShowBlocked.checked = !!s.showBlocked;
+  if (els.settingAiEnabled) els.settingAiEnabled.checked = !!(s.ai && s.ai.enabled);
+  applyAiStatusUi();
   els.showBlockedBtn.classList.toggle('active', !!s.showBlocked);
   els.showBlockedBtn.title = s.showBlocked ? '隐藏屏蔽媒体' : '显示屏蔽媒体';
   els.grid.dataset.size = s.gridSize || 'medium';
@@ -528,12 +683,16 @@ function showWelcome() {
   els.scanStatus.textContent = '';
 }
 
-function showEmpty(title, text) {
+function showEmpty(title, text, options = {}) {
   els.welcome.hidden = true;
   els.grid.hidden = true;
   els.gridSentinel.hidden = true;
+  const semantic = !!options.semantic;
   els.emptyTitle.textContent = title || '这里还没有媒体';
   els.emptyText.textContent = text || '换一个筛选条件，或者重新扫描文件夹。';
+  els.emptyPickBtn.hidden = semantic;
+  els.emptyRefreshBtn.hidden = semantic;
+  els.emptySemanticClearBtn.hidden = !semantic;
   els.emptyState.hidden = false;
 }
 
@@ -593,19 +752,502 @@ function matchesQuery(item, query) {
   return haystack.includes(query);
 }
 
-function buildEntries() {
+function matchesStackQuery(item, query) {
+  if (!query || !item.stackId) return false;
+  const stack = state.stackMap.get(item.stackId);
+  return !!stack && String(stack.label || '').toLowerCase().includes(query);
+}
+
+function updateSearchAffordance() {
+  if (!els.searchAiBtn || !els.searchInput) return;
+  const value = els.searchInput.value.trim();
+  const box = els.searchInput.closest('.search-box');
+  if (box) box.classList.toggle('has-query', !!value);
+  els.searchAiBtn.hidden = !value;
+  els.searchAiBtn.title = aiInstalled() ? '按画面语义搜索' : '按画面语义搜索（需要先安装 AI）';
+}
+
+function collectRuleEntries(query) {
+  return buildEntries({ query, ruleOnly: true, collectOnly: true });
+}
+
+function searchSuggestEntries(query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return [];
+  const rows = collectRuleEntries(q);
+  function rankOf(entry) {
+    const name = String(entry.name || '').toLowerCase();
+    if (name === q) return 0;
+    if (name.startsWith(q)) return 1;
+    if (name.includes(q)) return 2;
+    const item = entry.cover || (entry.items && entry.items[0]);
+    const rel = String((item && item.rel) || '').toLowerCase();
+    if (rel.includes(q)) return 3;
+    return 4;
+  }
+  return rows
+    .map((entry) => ({ entry, rank: rankOf(entry) + (entry.type === 'stack' ? 0.25 : 0) }))
+    .sort((a, b) => a.rank - b.rank || (b.entry.time || 0) - (a.entry.time || 0))
+    .map((row) => row.entry);
+}
+
+function appendSearchHighlight(parent, text, query) {
+  const value = String(text || '');
+  const q = String(query || '').toLowerCase();
+  if (!q) { parent.append(document.createTextNode(value)); return; }
+  const lower = value.toLowerCase();
+  let from = 0;
+  let at = lower.indexOf(q);
+  if (at < 0) { parent.append(document.createTextNode(value)); return; }
+  while (at >= 0) {
+    if (at > from) parent.append(document.createTextNode(value.slice(from, at)));
+    const mark = document.createElement('mark');
+    mark.textContent = value.slice(at, at + q.length);
+    parent.append(mark);
+    from = at + q.length;
+    at = lower.indexOf(q, from);
+  }
+  if (from < value.length) parent.append(document.createTextNode(value.slice(from)));
+}
+
+function suggestionDirectory(item) {
+  const rel = String((item && item.rel) || '');
+  const parts = rel.split(/[\\/]/).filter(Boolean);
+  parts.pop();
+  return parts.join(' / ');
+}
+
+function suggestionMeta(entry) {
+  if (entry.type === 'stack') {
+    const images = entry.items.filter((item) => item.kind === 'image').length;
+    const videos = entry.items.filter((item) => item.kind === 'video').length;
+    const bits = [];
+    if (images) bits.push(images + ' 图');
+    if (videos) bits.push(videos + ' 视频');
+    const dir = suggestionDirectory(entry.cover);
+    if (dir) bits.push(dir);
+    return bits.join(' · ');
+  }
+  const item = entry.cover;
+  const dir = suggestionDirectory(item);
+  const bits = [item.kind === 'video' ? '视频' : '图片'];
+  if (dir) bits.push(dir);
+  return bits.join(' · ');
+}
+
+function hydrateSuggestionThumb(box, item) {
+  const img = document.createElement('img');
+  img.alt = '';
+  img.decoding = 'async';
+  box.append(img);
+  getThumb(item, { priority: true }).then((url) => {
+    if (!url || !img.isConnected) return;
+    img.onload = () => box.classList.add('has-thumb');
+    img.src = url;
+  }).catch(() => {});
+}
+
+function makeSearchSuggestRow(entry, index, query) {
+  const button = el('button', 'search-suggest-row');
+  button.type = 'button';
+  button.dataset.suggestIndex = String(index);
+  button.setAttribute('role', 'option');
+  const thumb = el('div', 'search-suggest-thumb');
+  thumb.append(icon(entry.type === 'stack' ? 'stack' : (entry.cover.kind === 'video' ? 'video' : 'image')));
+  hydrateSuggestionThumb(thumb, entry.cover);
+  const text = el('div', 'search-suggest-text');
+  const name = el('strong', 'search-suggest-name');
+  appendSearchHighlight(name, entry.name, query);
+  text.append(name, el('span', 'search-suggest-meta', suggestionMeta(entry)));
+  button.append(thumb, text, el('span', 'search-suggest-tag', entry.type === 'stack' ? '分组' : (entry.cover.kind === 'video' ? '视频' : '图片')));
+  return button;
+}
+
+function renderSearchSuggest(query) {
+  const text = String(query || '').trim();
+  if (!els.searchSuggest) return;
+  if (!text) { closeSearchSuggest(); return; }
+  const found = searchSuggestEntries(text);
+  const rows = found.slice(0, 6);
+  searchSuggestState = { open: true, query: text, rows, total: found.length, active: -1 };
+  const box = els.searchSuggest;
+  box.replaceChildren();
+  const head = el('div', 'search-suggest-head');
+  head.append(el('span', '', '文件名匹配'), el('span', '', found.length + ' 项'));
+  box.append(head);
+  if (rows.length) {
+    rows.forEach((entry, index) => box.append(makeSearchSuggestRow(entry, index, text)));
+    if (found.length > rows.length) {
+      const all = el('button', 'search-suggest-row search-suggest-all');
+      all.type = 'button';
+      all.dataset.suggestAll = '1';
+      all.append(document.createTextNode('查看全部 ' + found.length + ' 项'));
+      box.append(all);
+    }
+  } else {
+    box.append(el('p', 'search-suggest-empty', '没有匹配的文件名，可以试试按画面语义搜索。'));
+  }
+  box.append(el('div', 'search-suggest-sep'));
+  const semantic = el('button', 'search-suggest-row search-suggest-semantic');
+  semantic.type = 'button';
+  semantic.dataset.suggestSemantic = '1';
+  const ai = el('div', 'search-suggest-ai');
+  ai.append(icon('sparkles'));
+  const copy = el('div', 'search-suggest-text');
+  copy.append(el('strong', 'search-suggest-name', '按照语义搜索「' + text + '」'));
+  copy.append(el('span', 'search-suggest-meta', aiInstalled() && aiEnabled() ? '用 SigLIP2 理解画面内容，边扫描边出结果' : '需要先在 AI 语义面板安装模型'));
+  semantic.append(ai, copy, el('span', 'search-suggest-tag', 'AI'));
+  box.append(semantic);
+  const foot = el('div', 'search-suggest-foot');
+  foot.append(el('span', '', '↑↓ 选择'), el('span', '', 'Enter 打开'), el('span', '', 'Esc 关闭'));
+  box.append(foot);
+  box.hidden = false;
+  els.searchInput.setAttribute('aria-expanded', 'true');
+}
+
+function closeSearchSuggest() {
+  if (els.searchSuggest) {
+    els.searchSuggest.hidden = true;
+    els.searchSuggest.replaceChildren();
+  }
+  if (els.searchInput) els.searchInput.setAttribute('aria-expanded', 'false');
+  searchSuggestState = { open: false, query: '', rows: [], total: 0, active: -1 };
+}
+
+function setSearchSuggestActive(index) {
+  const count = searchSuggestState.rows.length;
+  if (index < 0 || index > count) return;
+  searchSuggestState.active = index;
+  if (!els.searchSuggest) return;
+  Array.from(els.searchSuggest.querySelectorAll('[data-suggest-index]')).forEach((row) => {
+    row.classList.toggle('is-active', Number(row.getAttribute('data-suggest-index')) === index);
+  });
+  const semantic = els.searchSuggest.querySelector('[data-suggest-semantic]');
+  if (semantic) semantic.classList.toggle('is-active', index === count);
+}
+
+function moveSearchSuggest(delta) {
+  const count = searchSuggestState.rows.length;
+  const total = count + 1;
+  let next = searchSuggestState.active;
+  if (next < 0) next = delta > 0 ? 0 : count;
+  else next = (next + delta + total) % total;
+  setSearchSuggestActive(next);
+}
+
+function triggerSemanticFromSuggest(query) {
+  const text = String(query || '').trim();
+  if (!text) return;
+  closeSearchSuggest();
+  clearTimeout(searchTimer);
+  els.searchInput.value = text;
+  state.query = text;
+  updateSearchAffordance();
+  runSemanticSearch(text);
+}
+
+function applyRuleSearch(value) {
+  const text = String(value || '').trim();
+  closeSearchSuggest();
+  clearTimeout(searchTimer);
+  els.searchInput.value = text;
+  state.query = text;
+  if (state.semantic.active || state.semantic.loading || state.semantic.error) resetSemanticState();
+  updateSearchAffordance();
+  renderAll({ resetScroll: true });
+}
+
+function chooseSearchEntry(entry, query) {
+  if (!entry) return;
+  applyRuleSearch(query);
+  openEntry(entry);
+}
+
+function activateSearchSuggestRow(index) {
+  if (index >= searchSuggestState.rows.length) {
+    triggerSemanticFromSuggest(searchSuggestState.query);
+    return;
+  }
+  const entry = searchSuggestState.rows[index];
+  if (entry) chooseSearchEntry(entry, searchSuggestState.query);
+  else applyRuleSearch(els.searchInput.value);
+}
+
+function resetSemanticState() {
+  if (semanticStreamController) {
+    try { semanticStreamController.abort(); } catch (err) { /* ignore */ }
+    semanticStreamController = null;
+  }
+  clearTimeout(semanticRenderTimer);
+  semanticRenderTimer = 0;
+  state.semantic.active = false;
+  state.semantic.loading = false;
+  state.semantic.query = '';
+  state.semantic.rows = [];
+  state.semantic.all.clear();
+  state.semantic.scanned = 0;
+  state.semantic.total = 0;
+  state.semantic.topScore = 0;
+  state.semantic.cutoff = 0;
+  state.semantic.error = '';
+  state.semantic.token += 1;
+  updateSemanticBar();
+}
+
+function semanticThresholdPercent() {
+  return Math.round(clamp(Number(state.semantic.threshold) || 0.6, 0.25, 0.95) * 100);
+}
+
+function recomputeSemanticRows() {
+  const rows = Array.from(state.semantic.all.values());
+  let top = 0;
+  for (const row of rows) {
+    if (Number(row.score) > top) top = Number(row.score);
+  }
+  const cutoff = top > 0 ? Math.max(0.015, top * clamp(state.semantic.threshold, 0.25, 0.95)) : 0;
+  state.semantic.topScore = top;
+  state.semantic.cutoff = cutoff;
+  state.semantic.rows = rows
+    .filter((row) => Number(row.score) >= cutoff && aiRowVisible(row))
+    .sort((a, b) => Number(b.score) - Number(a.score))
+    .slice(0, 200);
+}
+
+function trimSemanticCandidates() {
+  const all = state.semantic.all;
+  if (all.size <= SEMANTIC_MAX_CANDIDATES) return;
+  const keep = Array.from(all.values())
+    .sort((a, b) => Number(b.score) - Number(a.score))
+    .slice(0, SEMANTIC_MAX_CANDIDATES);
+  all.clear();
+  keep.forEach((row) => all.set(String(row.id), row));
+}
+
+function scheduleSemanticRender() {
+  if (semanticRenderTimer) return;
+  semanticRenderTimer = setTimeout(() => {
+    semanticRenderTimer = 0;
+    if (state.semantic.active) renderAll({ resetScroll: false });
+  }, 120);
+}
+
+function consumeSemanticEvent(event, token) {
+  if (token !== state.semantic.token) return;
+  if (!event || typeof event !== 'object') return;
+  if (event.type === 'start') {
+    state.semantic.total = Number(event.total) || 0;
+    state.semantic.scanned = 0;
+    updateSemanticBar();
+    return;
+  }
+  if (event.type === 'batch') {
+    for (const row of event.items || []) {
+      if (row && row.id) state.semantic.all.set(String(row.id), row);
+    }
+    state.semantic.scanned = Number(event.scanned) || state.semantic.scanned;
+    state.semantic.total = Number(event.total) || state.semantic.total;
+    if (!state.semantic.active) {
+      state.semantic.active = true;
+      if (state.type === 'stack') state.type = 'all';
+    }
+    trimSemanticCandidates();
+    recomputeSemanticRows();
+    updateSemanticBar();
+    scheduleSemanticRender();
+    return;
+  }
+  if (event.type === 'done') {
+    state.semantic.loading = false;
+    state.semantic.active = true;
+    state.semantic.scanned = Number(event.scanned) || state.semantic.scanned;
+    state.semantic.total = Number(event.total) || state.semantic.total;
+    recomputeSemanticRows();
+    clearTimeout(semanticRenderTimer);
+    semanticRenderTimer = 0;
+    updateSemanticBar();
+    updateSearchAffordance();
+    renderAll({ resetScroll: false });
+    return;
+  }
+  if (event.type === 'error') throw new Error(event.error || '语义搜索失败');
+}
+
+function updateSemanticBar() {
+  if (!els.semanticBar) return;
+  const semantic = state.semantic;
+  const show = !!(semantic.active || semantic.loading || semantic.error);
+  els.semanticBar.hidden = !show;
+  if (!show) return;
+  els.semanticBar.classList.toggle('is-error', !!semantic.error);
+  els.semanticBar.classList.toggle('is-loading', !!semantic.loading);
+  const icon = els.semanticBar.querySelector('.semantic-icon .icon');
+  if (icon) icon.classList.toggle('spin', !!semantic.loading);
+  const count = semantic.rows.length;
+  const percent = semanticThresholdPercent();
+  if (semantic.loading) {
+    els.semanticTitle.textContent = count ? '按画面找到 ' + count + ' 项…' : '正在按画面搜索「' + semantic.query + '」…';
+    els.semanticMeta.textContent = semantic.total
+      ? '已扫描 ' + semantic.scanned + ' / ' + semantic.total + ' 项' + (count ? ' · 结果边出现边调整顺序' : ' · 有命中就立刻显示')
+      : '正在加载模型；第一次搜索需要一点时间。';
+  } else if (semantic.error) {
+    els.semanticTitle.textContent = '语义搜索没有完成';
+    els.semanticMeta.textContent = semantic.error;
+  } else if (count) {
+    els.semanticTitle.textContent = '按画面找到 ' + count + ' 项';
+    els.semanticMeta.textContent = '查询「' + semantic.query + '」· 门槛为最佳匹配的 ' + percent + '% · 按相似度排序';
+  } else {
+    els.semanticTitle.textContent = '没有达到门槛的画面';
+    els.semanticMeta.textContent = semantic.total
+      ? '已扫描 ' + semantic.scanned + ' / ' + semantic.total + ' 项 · 当前门槛 ' + percent + '%，可以调低门槛或换一种描述。'
+      : '换一种更具体的描述试试，例如颜色、场景或物体。';
+  }
+  els.semanticRetryBtn.hidden = !semantic.error;
+  els.semanticClearBtn.textContent = semantic.active ? '返回普通浏览' : (semantic.loading ? '取消' : '关闭');
+  if (els.semanticThresholdWrap) {
+    els.semanticThresholdWrap.hidden = !(semantic.active || semantic.loading) || !semantic.total;
+  }
+  if (els.semanticThreshold) els.semanticThreshold.value = String(percent);
+  if (els.semanticThresholdValue) els.semanticThresholdValue.textContent = percent + '%';
+}
+
+function clearSemanticSearch(options = {}) {
+  resetSemanticState();
+  if (options.clearInput !== false && els.searchInput) {
+    els.searchInput.value = '';
+    state.query = '';
+  }
+  updateSearchAffordance();
+  renderAll({ resetScroll: true });
+}
+
+async function runSemanticSearch(query) {
+  const text = String(query === undefined ? els.searchInput.value : query).trim();
+  if (!text) { els.searchInput.focus(); return; }
+  if (!state.library) { toast('先添加一个媒体源', { type: 'error' }); return; }
+  if (!aiEnabled()) {
+    toast('请先在设置里开启 AI 语义模块');
+    openAiDialog();
+    return;
+  }
+  if (!aiInstalled()) {
+    toast('请先在 AI 语义面板里安装运行环境和模型');
+    openAiDialog();
+    return;
+  }
+  if (semanticStreamController) {
+    try { semanticStreamController.abort(); } catch (err) { /* ignore */ }
+  }
+  const controller = new AbortController();
+  semanticStreamController = controller;
+  const token = ++state.semantic.token;
+  state.semantic.query = text;
+  state.semantic.loading = true;
+  state.semantic.active = false;
+  state.semantic.error = '';
+  state.semantic.rows = [];
+  state.semantic.all.clear();
+  state.semantic.scanned = 0;
+  state.semantic.total = 0;
+  state.semantic.topScore = 0;
+  state.semantic.cutoff = 0;
+  updateSemanticBar();
+  updateSearchAffordance();
+  try {
+    const response = await fetch('/api/ai/search-stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: text, limit: 120 }),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      let message = '语义搜索失败';
+      try {
+        const data = await response.json();
+        if (data && data.error) message = data.error;
+      } catch (err) { /* ignore */ }
+      throw new Error(message);
+    }
+    if (!response.body) throw new Error('当前环境不支持流式结果');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index = buffer.indexOf('\n');
+      while (index >= 0) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        if (line) consumeSemanticEvent(JSON.parse(line), token);
+        index = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consumeSemanticEvent(JSON.parse(buffer.trim()), token);
+    if (token !== state.semantic.token) return;
+    if (state.semantic.loading) {
+      state.semantic.loading = false;
+      state.semantic.active = state.semantic.scanned > 0 || state.semantic.all.size > 0;
+      recomputeSemanticRows();
+      updateSemanticBar();
+      updateSearchAffordance();
+      renderAll({ resetScroll: false });
+    }
+  } catch (err) {
+    if (token !== state.semantic.token) return;
+    if (err.name === 'AbortError') return;
+    const message = err.message || '语义搜索失败';
+    state.semantic.loading = false;
+    state.semantic.active = state.semantic.all.size > 0;
+    state.semantic.error = message;
+    recomputeSemanticRows();
+    updateSemanticBar();
+    updateSearchAffordance();
+    renderAll({ resetScroll: false });
+    toast(message, { type: 'error' });
+  } finally {
+    if (semanticStreamController === controller) semanticStreamController = null;
+  }
+}
+
+function buildEntries(options = {}) {
   const library = state.library;
-  if (!library) { state.entries = []; return; }
+  if (!library) {
+    if (!options.collectOnly) state.entries = [];
+    return [];
+  }
   const type = state.type;
-  const query = state.query.toLowerCase();
+  const query = String(options.query !== undefined ? options.query : state.query).toLowerCase();
   const showBlocked = !!state.settings.showBlocked;
   const likedOnly = type === 'favorite';
+  if (!options.ruleOnly && state.semantic.active) {
+    const entries = [];
+    const seen = new Set();
+    for (const row of state.semantic.rows) {
+      const item = state.itemMap.get(row.id);
+      if (!item || seen.has(item.id)) continue;
+      if (!showBlocked && state.blocks[item.id]) continue;
+      if (likedOnly && !state.likes[item.id]) continue;
+      if ((type === 'image' || type === 'video') && item.kind !== type) continue;
+      if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) continue;
+      seen.add(item.id);
+      entries.push({
+        type: 'item', key: 'item:' + item.id, item, items: [item], cover: item,
+        time: itemTime(item), name: item.name, size: item.size || 0, duration: item.duration || 0,
+        score: row.score
+      });
+    }
+    if (options.collectOnly) return entries;
+    state.entries = entries;
+    return entries;
+  }
   const items = (library.items || []).filter((item) => {
     if (!showBlocked && state.blocks[item.id]) return false;
     if (likedOnly && !state.likes[item.id]) return false;
     if ((type === 'image' || type === 'video') && item.kind !== type) return false;
     if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) return false;
-    if (!matchesQuery(item, query)) return false;
+    if (!matchesQuery(item, query) && !matchesStackQuery(item, query)) return false;
     return true;
   });
 
@@ -651,7 +1293,9 @@ function buildEntries() {
   }
 
   sortEntries(entries);
+  if (options.collectOnly) return entries;
   state.entries = entries;
+  return entries;
 }
 
 function sortEntries(entries) {
@@ -692,6 +1336,8 @@ function updateFilters() {
     button.classList.toggle('active', button.getAttribute('data-type') === state.type);
   });
   els.sortSelect.value = state.sort;
+  els.sortSelect.disabled = !!state.semantic.active;
+  els.sortSelect.title = state.semantic.active ? '语义结果按画面相似度排序' : '排序';
   renderTagFilter();
   $$('#densityButtons [data-size]').forEach((button) => {
     button.classList.toggle('active', button.getAttribute('data-size') === state.settings.gridSize);
@@ -704,6 +1350,16 @@ function updateEmpty() {
   if (!state.library) { showWelcome(); return; }
   els.welcome.hidden = true;
   if (!state.entries.length) {
+    if (state.semantic.active) {
+      const percent = semanticThresholdPercent();
+      const hint = state.semantic.rows.length
+        ? '当前筛选条件下没有结果，换一个类型或标签试试。'
+        : (state.semantic.all.size
+          ? '已扫描 ' + state.semantic.scanned + ' / ' + state.semantic.total + ' 项，当前门槛 ' + percent + '% 没有命中。调低门槛或换一种描述。'
+          : '换一种更具体的描述试试，例如颜色、场景或物体。');
+      showEmpty('没有达到门槛的画面', hint, { semantic: true });
+      return;
+    }
     const sources = state.sources || [];
     const enabled = sources.filter((source) => source.enabled);
     if (!sources.length) {
@@ -743,6 +1399,15 @@ function updateStatus() {
     return;
   }
   const sourceInfo = enabledSources > 1 ? ' · ' + enabledSources + ' 个源' : '';
+  if (state.semantic.active) {
+    const found = state.semantic.rows.length;
+    const suffix = entries !== found ? ' / ' + found : '';
+    const progress = state.semantic.loading
+      ? ' · 扫描中 ' + state.semantic.scanned + ' / ' + state.semantic.total
+      : ' · 门槛 ' + semanticThresholdPercent() + '% · 按相似度排序';
+    els.statText.textContent = entries + ' 个语义结果' + suffix + progress + sourceInfo;
+    return;
+  }
   if (entries !== total || state.query) {
     els.statText.textContent = entries + ' 个卡片 · ' + total + ' 项媒体 · ' + stacks + ' 组' + sourceInfo;
   } else {
@@ -1028,13 +1693,17 @@ function renderTagList() {
     row.append(el('span', 'tag-row-name', tag.name));
     row.append(el('span', 'tag-row-count', manual + (weak ? ' + ' + weak + ' 弱' : '') + ' 项'));
     const actions = el('div', 'tag-row-actions');
+    const ai = el('button', 'tag-mini', 'AI 筛选');
+    ai.type = 'button';
+    ai.dataset.tagAi = tag.id;
+    ai.title = '用文本描述和手动样本找出相似画面';
     const rename = el('button', 'tag-mini', '改名');
     rename.type = 'button';
     rename.dataset.tagRename = tag.id;
     const remove = el('button', 'tag-mini danger', '删除');
     remove.type = 'button';
     remove.dataset.tagDelete = tag.id;
-    actions.append(rename, remove);
+    actions.append(ai, rename, remove);
     row.append(actions);
     els.tagList.append(row);
   }
@@ -1085,7 +1754,15 @@ function openTagsDialog() {
   renderTagColors();
   renderTagList();
   updateTagFeatureCount();
-  els.tagsDialog.showModal();
+  openSideDialog(els.tagsDialog);
+}
+
+function openSideDialog(dialog) {
+  if (!dialog) return;
+  for (const other of [els.tagsDialog, els.aiDialog, els.aiTagDialog]) {
+    if (other && other !== dialog && other.open) other.close();
+  }
+  if (!dialog.open) dialog.show();
 }
 
 async function updateTagFeatureCount() {
@@ -1236,6 +1913,652 @@ async function analyzeTagFeatures() {
     toast(err.message || '无法生成弱标签', { type: 'error' });
   }
   updateTagFeatureCount();
+}
+
+
+const AI_CLUSTER_COLORS = ['#7c9cff', '#6ee7b7', '#f0b45a', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15', '#34d399', '#fb923c'];
+
+function aiEnabled() {
+  return !!(state.settings && state.settings.ai && state.settings.ai.enabled);
+}
+
+function aiInstalled() {
+  return !!(state.aiStatus && state.aiStatus.installed);
+}
+
+function aiEligibleCount() {
+  if (!state.library || !state.library.items) return 0;
+  const ai = state.settings.ai || {};
+  return state.library.items.filter((item) => (item.kind === 'image' ? ai.indexImages !== false : ai.indexVideos !== false)).length;
+}
+
+function aiJobRunning() {
+  return !!(state.aiJob && state.aiJob.status === 'running');
+}
+
+function applyAiStatusUi() {
+  if (!els.aiStatusTitle) return;
+  const status = state.aiStatus;
+  const enabled = aiEnabled();
+  const installed = !!(status && status.installed);
+  const running = !!(status && status.running);
+  const installRunning = !!(state.aiInstalling || (status && status.installRunning));
+  const job = state.aiJob || (status && status.job) || null;
+  const jobRunning = !!(job && job.status === 'running');
+  const counts = (status && status.health && status.health.indexed) || (status && status.indexed) || null;
+  const eligible = aiEligibleCount();
+
+  els.settingAiEnabled.checked = enabled;
+  if (els.settingAiStatus) {
+    els.settingAiStatus.textContent = !enabled
+      ? '按需安装，图片和视频不会离开本机。'
+      : !installed
+        ? '已开启，还需要下载 AI 运行环境和模型。'
+        : running
+          ? 'AI 已就绪 · ' + String((status && status.health && status.health.device) || status.device || 'cuda').toUpperCase()
+          : '已安装，建立索引或搜索时会自动启动。';
+  }
+
+  els.aiStatusDot.classList.toggle('on', !!(enabled && installed && running));
+  els.aiStatusDot.classList.toggle('warn', !!(enabled && (!installed || installRunning)));
+  if (!enabled) {
+    els.aiStatusTitle.textContent = 'AI 模块未开启';
+    els.aiStatusText.textContent = '按需安装，不会影响普通浏览和播放。';
+  } else if (!installed) {
+    els.aiStatusTitle.textContent = '还需要安装 AI 运行环境';
+    els.aiStatusText.textContent = '缺少：' + ((status && status.missing && status.missing.join('、')) || 'AI 包') + '。安装约 4 GB，全部保存在本机。';
+  } else if (jobRunning) {
+    els.aiStatusTitle.textContent = job.phase === 'loading' ? '正在启动模型…' : '正在建立语义索引';
+    els.aiStatusText.textContent = job.current ? '正在处理：' + job.current : (job.done + ' / ' + job.total + ' 项');
+  } else if (running) {
+    els.aiStatusTitle.textContent = 'AI 模块已就绪';
+    els.aiStatusText.textContent = '模型：' + ((status && status.health && status.health.model) || status.model || 'SigLIP2') + ' · 全部在本机运行';
+  } else {
+    els.aiStatusTitle.textContent = 'AI 已安装，尚未启动';
+    els.aiStatusText.textContent = '建立索引或搜索时会自动加载模型。';
+  }
+
+  els.aiEnableBtn.hidden = enabled;
+  els.aiEnableBtn.textContent = '开启';
+  els.aiInstallBtn.hidden = !(enabled && !installed);
+  els.aiInstallBtn.disabled = installRunning;
+  els.aiInstallBtn.textContent = installRunning ? '安装中…' : '下载并安装';
+  if (els.aiInstallLog) {
+    const log = (status && status.installLog) || '';
+    if (installRunning || log) {
+      els.aiInstallLog.hidden = false;
+      els.aiInstallLog.textContent = log || '正在启动安装…';
+      els.aiInstallLog.scrollTop = els.aiInstallLog.scrollHeight;
+    } else if (!state.aiInstalling) {
+      els.aiInstallLog.hidden = true;
+    }
+  }
+
+  let indexText = '未建立索引';
+  if (counts && counts.indexed) {
+    indexText = '已索引 ' + counts.indexed + ' 项（图片 ' + (counts.images || 0) + ' · 视频 ' + (counts.videos || 0) + '）';
+  } else if (eligible) {
+    indexText = '可索引 ' + eligible + ' 项';
+  }
+  if (jobRunning) indexText = '索引中 · ' + (job.done || 0) + ' / ' + (job.total || 0);
+  els.aiIndexCount.textContent = indexText;
+
+  els.aiIndexBtn.disabled = !enabled || !installed || jobRunning;
+  els.aiReindexBtn.disabled = !enabled || !installed || jobRunning;
+  els.aiCancelIndexBtn.hidden = !jobRunning;
+  els.aiSearchBtn.disabled = !enabled || !installed;
+  els.aiMapBtn.disabled = !enabled || !installed;
+  if (els.playerSimilarBtn) els.playerSimilarBtn.hidden = !(enabled && installed);
+
+  if (jobRunning) {
+    els.aiProgress.hidden = false;
+    const percent = job.total ? (job.done / job.total) * 100 : 4;
+    els.aiBarFill.style.width = clamp(percent, 0, 100) + '%';
+    const bits = [];
+    if (job.phase === 'loading') bits.push('正在加载模型…');
+    else bits.push('正在分析 ' + (job.done || 0) + ' / ' + (job.total || 0));
+    if (job.skipped) bits.push('跳过 ' + job.skipped);
+    if (job.failed) bits.push('失败 ' + job.failed);
+    if (job.speed) bits.push(job.speed.toFixed(1) + ' 项/秒');
+    if (job.current) bits.push(job.current);
+    els.aiProgressText.textContent = bits.join(' · ');
+  } else if (job && job.status === 'error') {
+    els.aiProgress.hidden = true;
+    els.aiProgressText.textContent = '索引失败：' + (job.error || '未知错误');
+  } else if (job && job.status === 'done') {
+    els.aiProgress.hidden = false;
+    els.aiBarFill.style.width = '100%';
+    els.aiProgressText.textContent = '索引完成：处理 ' + job.done + ' 项，跳过 ' + job.skipped + ' 项' + (job.failed ? '，失败 ' + job.failed + ' 项' : '');
+  } else if (job && job.status === 'cancelled') {
+    els.aiProgress.hidden = false;
+    els.aiBarFill.style.width = clamp(job.total ? (job.done / job.total) * 100 : 0, 0, 100) + '%';
+    els.aiProgressText.textContent = '已停止：已处理 ' + job.done + ' / ' + job.total + ' 项';
+  } else if (!state.aiInstalling) {
+    els.aiProgress.hidden = true;
+  }
+  updateSearchAffordance();
+}
+
+async function refreshAiStatus(options = {}) {
+  try {
+    const data = await api('/api/ai/status');
+    state.aiStatus = data;
+    if (state.settings.ai) state.settings.ai.enabled = !!data.enabled;
+    if (!state.aiJob && data.job) state.aiJob = data.job;
+    if (data.installRunning && !state.aiInstallTimer) pollAiInstall();
+    applyAiStatusUi();
+    if (!options.quiet) updateStatus();
+    return data;
+  } catch (err) {
+    if (!options.quiet) toast(err.message || '无法读取 AI 状态', { type: 'error' });
+    state.aiStatus = null;
+    applyAiStatusUi();
+    return null;
+  }
+}
+
+async function toggleAiEnabled(value) {
+  const enabled = !!value;
+  state.settings.ai.enabled = enabled;
+  applyAiStatusUi();
+  try {
+    const data = await api('/api/ai/settings', { body: { enabled } });
+    if (data.settings) state.settings.ai = deepMerge(state.settings.ai, data.settings);
+    if (data.status && !data.status.error) state.aiStatus = data.status;
+    applyAiStatusUi();
+    if (!enabled) {
+      clearTimeout(state.aiPollTimer);
+      state.aiPollTimer = 0;
+      state.aiJob = null;
+      toast('已关闭 AI 语义模块');
+      if (state.semantic.active || state.semantic.loading) clearSemanticSearch({ clearInput: true });
+    } else {
+      toast('已开启 AI 语义模块');
+      if (!aiInstalled()) {
+        openSideDialog(els.aiDialog);
+        refreshAiStatus({ quiet: true });
+      }
+    }
+  } catch (err) {
+    state.settings.ai.enabled = !enabled;
+    els.settingAiEnabled.checked = !enabled;
+    applyAiStatusUi();
+    toast(err.message || '无法保存 AI 设置', { type: 'error' });
+  }
+}
+
+async function installAi() {
+  if (state.aiInstalling) return;
+  try {
+    await api('/api/ai/install', { body: {} });
+    state.aiInstalling = true;
+    els.aiInstallLog.hidden = false;
+    els.aiInstallLog.textContent = '正在启动安装，请保持 HPlayer 打开…';
+    applyAiStatusUi();
+    pollAiInstall();
+  } catch (err) {
+    toast(err.message || '无法启动安装', { type: 'error' });
+  }
+}
+
+async function pollAiInstall() {
+  clearTimeout(state.aiInstallTimer);
+  try {
+    const data = await api('/api/ai/install');
+    state.aiInstalling = !!data.installRunning;
+    if (els.aiInstallLog) {
+      els.aiInstallLog.hidden = !(data.installRunning || data.installLog);
+      els.aiInstallLog.textContent = data.installLog || '正在安装…';
+      els.aiInstallLog.scrollTop = els.aiInstallLog.scrollHeight;
+    }
+    if (data.installRunning) {
+      state.aiInstallTimer = setTimeout(pollAiInstall, 2500);
+      return;
+    }
+    state.aiInstallTimer = 0;
+    state.aiInstalling = false;
+    await refreshAiStatus({ quiet: true });
+    if (data.installed) toast('AI 包安装完成');
+    else toast('安装进程已结束，但组件仍不完整，请查看安装日志', { type: 'error', duration: 6000 });
+  } catch (err) {
+    state.aiInstallTimer = setTimeout(pollAiInstall, 3500);
+  }
+}
+
+async function startAiIndex(force) {
+  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
+  if (aiJobRunning()) return;
+  clearTimeout(state.aiPollTimer);
+  state.aiJob = { status: 'running', phase: 'loading', total: 0, done: 0, skipped: 0, failed: 0, current: '正在加载模型…' };
+  applyAiStatusUi();
+  try {
+    const data = await api('/api/ai/index', { body: { force: !!force } });
+    state.aiJob = (data.result && data.result.job) || (data.status && data.status.job) || state.aiJob;
+    applyAiStatusUi();
+    pollAiJob();
+  } catch (err) {
+    state.aiJob = { status: 'error', error: err.message || '无法建立索引', total: 0, done: 0 };
+    applyAiStatusUi();
+    toast(err.message || '无法建立索引', { type: 'error' });
+  }
+}
+
+async function pollAiJob() {
+  clearTimeout(state.aiPollTimer);
+  if (!state.aiJob) return;
+  try {
+    const data = await api('/api/ai/job');
+    if (data.job) state.aiJob = data.job;
+    applyAiStatusUi();
+    if (state.aiJob && state.aiJob.status === 'running') {
+      state.aiPollTimer = setTimeout(pollAiJob, 1200);
+      return;
+    }
+    clearTimeout(state.aiPollTimer);
+    state.aiPollTimer = 0;
+    if (state.aiJob && state.aiJob.status === 'done') {
+      toast('语义索引完成：' + state.aiJob.done + ' 项');
+      refreshAiStatus({ quiet: true });
+    } else if (state.aiJob && state.aiJob.status === 'error') {
+      toast('索引失败：' + (state.aiJob.error || '未知错误'), { type: 'error', duration: 6000 });
+    }
+  } catch (err) {
+    if (state.aiJob && state.aiJob.status === 'running') {
+      state.aiPollTimer = setTimeout(pollAiJob, 2000);
+    }
+  }
+}
+
+async function cancelAiIndex() {
+  try {
+    await api('/api/ai/cancel', { body: {} });
+    if (state.aiJob) state.aiJob = { ...state.aiJob, cancelled: true };
+    toast('正在停止索引…');
+  } catch (err) {
+    toast(err.message || '无法停止索引', { type: 'error' });
+  }
+}
+
+function openAiDialog() {
+  if (!els.aiDialog) return;
+  openSideDialog(els.aiDialog);
+  refreshAiStatus({ quiet: true });
+  if (state.aiJob && state.aiJob.status === 'running') pollAiJob();
+}
+
+function aiResultMeta(item, row) {
+  const bits = [];
+  if (item.kind === 'video') bits.push('视频 · ' + (formatDuration(item.duration) || '未知时长'));
+  else bits.push('图片');
+  if (row && row.segmentStart !== undefined && row.segmentStart !== null) bits.push('片段 ' + formatDuration(row.segmentStart));
+  return bits.join(' · ');
+}
+
+function aiRowVisible(row) {
+  const item = row && state.itemMap.get(row.id);
+  return !!item && (state.settings.showBlocked || !state.blocks[item.id]);
+}
+
+function renderAiResults(container, rows, options = {}) {
+  if (!container) return;
+  container.replaceChildren();
+  if (options.title) container.append(el('p', 'hint ai-result-title', options.title));
+  const entries = (rows || []).map((row) => ({ row, item: state.itemMap.get(row.id) })).filter((entry) => entry.item && (state.settings.showBlocked || !state.blocks[entry.item.id]));
+  if (!entries.length) {
+    container.append(el('p', 'hint', options.empty || '没有找到匹配的媒体'));
+    return;
+  }
+  const ids = entries.map((entry) => entry.item.id);
+  entries.forEach((entry, position) => {
+    const { row, item } = entry;
+    const belowThreshold = options.threshold !== undefined && typeof row.score === 'number' && row.score < options.threshold;
+    const button = el('button', 'ai-result' + (belowThreshold ? ' is-below' : ''));
+    button.type = 'button';
+    button.dataset.aiId = item.id;
+    const image = el('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    const main = el('div', 'ai-result-main');
+    main.append(el('strong', 'ai-result-name', baseName(item.path)));
+    main.append(el('span', 'ai-result-meta', aiResultMeta(item, row)));
+    const score = el('span', 'ai-result-score', row && typeof row.score === 'number' ? row.score.toFixed(2) : '');
+    button.append(image, main, score);
+    button.addEventListener('click', () => {
+      const dialog = button.closest('dialog');
+      if (dialog && dialog.open) dialog.close();
+      player.open(ids.map((id) => state.itemMap.get(id)).filter(Boolean), position, { source: options.source || 'AI 结果' });
+    });
+    getThumb(item).then((url) => {
+      if (url && button.isConnected) image.src = url;
+      else if (item.kind === 'image') image.src = mediaUrl(item);
+    }).catch(() => { if (item.kind === 'image') image.src = mediaUrl(item); });
+    container.append(button);
+  });
+}
+
+async function runAiSearch() {
+  const query = els.aiSearchInput.value.trim();
+  if (!query) { els.aiSearchInput.focus(); return; }
+  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
+  state.aiSearchQuery = query;
+  els.aiSearchResults.replaceChildren(el('p', 'hint', '正在理解这句话并搜索画面…'));
+  try {
+    const data = await api('/api/ai/search', { body: { query } });
+    state.aiSearchItems = (data.items || []).filter(aiRowVisible);
+    renderAiResults(els.aiSearchResults, state.aiSearchItems, {
+      source: 'AI 搜索 · ' + query,
+      title: '按画面相似度排序 · ' + state.aiSearchItems.length + ' 项'
+    });
+  } catch (err) {
+    const message = err.message || '搜索失败';
+    els.aiSearchResults.replaceChildren(el('p', 'hint', message));
+    toast(message, { type: 'error' });
+  }
+}
+
+async function findSimilar(item) {
+  if (!item) return;
+  if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
+  openAiDialog();
+  els.aiSearchInput.value = baseName(item.path).replace(/\.[^.]+$/, '');
+  els.aiSearchResults.replaceChildren(el('p', 'hint', '正在查找相似画面…'));
+  try {
+    const data = await api('/api/ai/similar', { body: { id: item.id, limit: 60 } });
+    state.aiSearchItems = (data.items || []).filter(aiRowVisible);
+    renderAiResults(els.aiSearchResults, state.aiSearchItems, {
+      source: '相似画面 · ' + baseName(item.path),
+      title: '与「' + baseName(item.path) + '」相似'
+    });
+    els.aiSearchResults.scrollIntoView({ block: 'nearest' });
+  } catch (err) {
+    const message = err.message || '无法查找相似画面';
+    els.aiSearchResults.replaceChildren(el('p', 'hint', message));
+    toast(message, { type: 'error' });
+  }
+}
+
+function openAiTagDialog(tagId) {
+  const tag = state.tags.find((candidate) => candidate.id === tagId);
+  if (!tag) return;
+  if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
+  if (els.tagsDialog.open) els.tagsDialog.close();
+  state.aiTagContext = tag;
+  state.aiTagPreview = null;
+  els.aiTagTitle.textContent = 'AI 筛选：' + tag.name;
+  els.aiTagStats.textContent = '正在计算整库相似度…';
+  els.aiTagAbove.textContent = '';
+  els.aiTagPreviewList.replaceChildren();
+  els.aiTagApplyBtn.disabled = true;
+  openSideDialog(els.aiTagDialog);
+  loadAiTagPreview(null);
+}
+
+async function loadAiTagPreview(threshold) {
+  const tag = state.aiTagContext;
+  if (!tag) return;
+  const token = ++state.aiTagToken;
+  els.aiTagStats.textContent = threshold === null ? '正在计算整库相似度…' : '正在重新计算阈值…';
+  try {
+    const body = { tagId: tag.id };
+    if (threshold !== null && threshold !== undefined) body.threshold = threshold;
+    const data = await api('/api/ai/tag/preview', { body });
+    if (token !== state.aiTagToken) return;
+    state.aiTagPreview = data.preview;
+    renderAiTagPreview(data.preview, data.manualCount || 0);
+  } catch (err) {
+    if (token !== state.aiTagToken) return;
+    els.aiTagStats.textContent = err.message || '无法计算标签';
+    els.aiTagAbove.textContent = '';
+    els.aiTagPreviewList.replaceChildren();
+    els.aiTagApplyBtn.disabled = true;
+  }
+}
+
+function renderAiTagPreview(preview, manualCount) {
+  if (!preview) return;
+  const total = Number(preview.total) || 0;
+  const above = Number(preview.above) || 0;
+  const threshold = Number(preview.threshold) || 0;
+  els.aiTagStats.textContent = total
+    ? '已索引 ' + total + ' 项 · 手动样本 ' + (preview.manualCount || manualCount) + ' 个 · ' + (preview.visualCount ? '视觉原型 + 文本' : '文本描述') + (preview.median !== undefined ? ' · 中位数 ' + Number(preview.median).toFixed(3) : '')
+    : '还没有已索引的媒体';
+  const edges = preview.histogram && preview.histogram.edges ? preview.histogram.edges : [-1, 1];
+  const low = Number(edges[0]);
+  const high = Number(edges[edges.length - 1]);
+  els.aiTagThreshold.min = String(Math.min(low, high - 0.01));
+  els.aiTagThreshold.max = String(Math.max(low + 0.01, high));
+  els.aiTagThreshold.value = String(clamp(threshold, Number(els.aiTagThreshold.min), Number(els.aiTagThreshold.max)));
+  els.aiTagThresholdValue.textContent = threshold.toFixed(3);
+  els.aiTagAbove.textContent = above + ' / ' + total + ' 项达到当前阈值';
+  drawAiTagHistogram(preview);
+  const rows = Array.isArray(preview.top) ? preview.top : [];
+  renderAiResults(els.aiTagPreviewList, rows, {
+    source: 'AI 标签 · ' + (state.aiTagContext ? state.aiTagContext.name : ''),
+    empty: '当前阈值下还没有候选画面',
+    threshold
+  });
+  els.aiTagApplyBtn.disabled = above <= 0;
+}
+
+function drawAiTagHistogram(preview) {
+  const canvas = els.aiTagHist;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  ctx.fillRect(0, 0, width, height);
+  const hist = preview && preview.histogram;
+  if (!hist || !Array.isArray(hist.counts) || !hist.counts.length) return;
+  const counts = hist.counts;
+  const max = Math.max(1, ...counts);
+  const threshold = Number(preview.threshold) || 0;
+  const edges = hist.edges || [];
+  const low = Number(edges[0]) || -1;
+  const high = Number(edges[edges.length - 1]) || 1;
+  const pad = 12;
+  const barWidth = (width - pad * 2) / counts.length;
+  for (let index = 0; index < counts.length; index += 1) {
+    const value = counts[index];
+    const barHeight = (value / max) * (height - 34);
+    const x = pad + index * barWidth;
+    const center = edges.length > index ? (Number(edges[index]) + Number(edges[index + 1])) / 2 : low;
+    ctx.fillStyle = center >= threshold ? 'rgba(124,156,255,0.9)' : 'rgba(255,255,255,0.18)';
+    ctx.fillRect(x + 1, height - 22 - barHeight, Math.max(1, barWidth - 2), barHeight);
+  }
+  const tx = pad + ((threshold - low) / Math.max(0.0001, high - low)) * (width - pad * 2);
+  ctx.strokeStyle = '#f0b45a';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(tx, 8);
+  ctx.lineTo(tx, height - 18);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillText(low.toFixed(2), pad, height - 5);
+  ctx.fillText(high.toFixed(2), width - pad - 34, height - 5);
+  ctx.fillStyle = '#f0b45a';
+  ctx.fillText('阈值 ' + threshold.toFixed(2), clamp(tx - 30, 4, width - 90), 16);
+}
+
+function scheduleAiTagPreview() {
+  clearTimeout(state.aiTagTimer);
+  els.aiTagThresholdValue.textContent = Number(els.aiTagThreshold.value).toFixed(3);
+  state.aiTagTimer = setTimeout(() => loadAiTagPreview(Number(els.aiTagThreshold.value)), 320);
+}
+
+async function applyAiTag() {
+  const tag = state.aiTagContext;
+  if (!tag) return;
+  els.aiTagApplyBtn.disabled = true;
+  try {
+    const data = await api('/api/ai/tag/apply', {
+      body: { tagId: tag.id, threshold: Number(els.aiTagThreshold.value) }
+    });
+    applyTagsPayload({ tags: data.tags, itemTags: data.itemTags });
+    toast('已应用 ' + data.applied + ' 个弱标签，移除 ' + data.removed + ' 个旧弱标签');
+    els.aiTagDialog.close();
+  } catch (err) {
+    toast(err.message || '无法应用标签', { type: 'error' });
+  } finally {
+    els.aiTagApplyBtn.disabled = false;
+  }
+}
+
+async function openAiMap() {
+  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
+  if (!els.aiMapDialog.open) els.aiMapDialog.showModal();
+  state.aiMapData = null;
+  state.aiMapSelected = null;
+  els.aiMapMeta.textContent = '正在计算…';
+  els.aiMapHint.textContent = '正在把语义向量降到二维，首次生成可能需要几十秒';
+  els.aiClusterList.replaceChildren();
+  els.aiMapRandomBtn.disabled = true;
+  drawAiMapEmpty('正在生成语义地图…');
+  try {
+    const data = await api('/api/ai/map', { body: {} });
+    renderAiMap(data);
+  } catch (err) {
+    els.aiMapMeta.textContent = '生成失败';
+    els.aiMapHint.textContent = err.message || '无法生成语义地图';
+    drawAiMapEmpty(err.message || '无法生成语义地图');
+  }
+}
+
+function renderAiMap(data) {
+  const points = (data.points || []).filter((point) => state.itemMap.has(point.id) && (state.settings.showBlocked || !state.blocks[point.id]));
+  state.aiMapData = { ...data, points };
+  state.aiMapSelected = null;
+  const counts = new Map();
+  for (const point of points) counts.set(point.cluster, (counts.get(point.cluster) || 0) + 1);
+  const clusters = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count }));
+  state.aiMapData.clusters = clusters;
+  const namedClusters = clusters.filter((cluster) => cluster.id >= 0).length;
+  els.aiMapMeta.textContent = points.length
+    ? (String(data.method || 'umap').toUpperCase() + ' · ' + points.length + ' 项 · ' + (namedClusters ? namedClusters + ' 簇' : '未形成簇'))
+    : '没有可展示的点';
+  els.aiMapMeta.title = data.clusterMethod === 'kmeans' ? '未形成密度簇，使用 KMeans 辅助分组' : '使用 HDBSCAN 密度聚类';
+  els.aiMapHint.textContent = points.length ? '点击任意点查看媒体；选中右侧簇后可以随机播放这一簇。' : '还没有已索引的媒体';
+  renderAiClusterList();
+  drawAiMap();
+  els.aiMapRandomBtn.disabled = !points.length;
+}
+
+function renderAiClusterList() {
+  els.aiClusterList.replaceChildren();
+  const data = state.aiMapData;
+  if (!data) return;
+  const all = el('button', 'ai-cluster' + (state.aiMapSelected === null ? ' active' : ''));
+  all.type = 'button';
+  all.append(el('span', 'ai-cluster-name', '全部'));
+  all.append(el('span', 'ai-cluster-count', String(data.points.length)));
+  all.addEventListener('click', () => { state.aiMapSelected = null; renderAiClusterList(); drawAiMap(); });
+  els.aiClusterList.append(all);
+  (data.clusters || []).forEach((cluster, index) => {
+    const button = el('button', 'ai-cluster' + (state.aiMapSelected === cluster.id ? ' active' : ''));
+    button.type = 'button';
+    button.style.setProperty('--cluster-color', AI_CLUSTER_COLORS[index % AI_CLUSTER_COLORS.length]);
+    button.append(el('span', 'ai-cluster-name', cluster.id >= 0 ? '簇 ' + (index + 1) : '未聚类'));
+    button.append(el('span', 'ai-cluster-count', cluster.count + ' 项'));
+    button.addEventListener('click', () => { state.aiMapSelected = cluster.id; renderAiClusterList(); drawAiMap(); });
+    els.aiClusterList.append(button);
+  });
+}
+
+function drawAiMapEmpty(message) {
+  const canvas = els.aiMapCanvas;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0b0e15';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '15px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(message, canvas.width / 2, canvas.height / 2);
+  ctx.textAlign = 'left';
+}
+
+function drawAiMap() {
+  const canvas = els.aiMapCanvas;
+  if (!canvas) return;
+  const data = state.aiMapData;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0b0e15';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!data || !data.points.length) { drawAiMapEmpty('还没有语义地图'); return; }
+  const pad = 28;
+  const width = canvas.width - pad * 2;
+  const height = canvas.height - pad * 2;
+  const clusterOrder = (data.clusters || []).map((cluster) => cluster.id);
+  for (const point of data.points) {
+    const index = Math.max(0, clusterOrder.indexOf(point.cluster));
+    const color = AI_CLUSTER_COLORS[index % AI_CLUSTER_COLORS.length];
+    const selected = state.aiMapSelected === null || state.aiMapSelected === point.cluster;
+    const px = pad + point.x * width;
+    const py = pad + point.y * height;
+    ctx.globalAlpha = selected ? 0.18 : 0.04;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px, py, selected ? 10 : 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = selected ? 0.95 : 0.12;
+    ctx.beginPath();
+    ctx.arc(px, py, selected ? 4.4 : 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function handleAiMapClick(event) {
+  const data = state.aiMapData;
+  if (!data || !data.points.length) return;
+  const canvas = els.aiMapCanvas;
+  const rect = canvas.getBoundingClientRect();
+  const x = ((event.clientX - rect.left) / rect.width) * canvas.width;
+  const y = ((event.clientY - rect.top) / rect.height) * canvas.height;
+  const pad = 28;
+  const width = canvas.width - pad * 2;
+  const height = canvas.height - pad * 2;
+  let best = null;
+  let bestDistance = 13;
+  for (const point of data.points) {
+    if (state.aiMapSelected !== null && point.cluster !== state.aiMapSelected) continue;
+    const dx = pad + point.x * width - x;
+    const dy = pad + point.y * height - y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < bestDistance) { best = point; bestDistance = distance; }
+  }
+  if (!best) return;
+  const ids = data.points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
+  const index = Math.max(0, ids.findIndex((item) => item.id === best.id));
+  els.aiMapDialog.close();
+  player.open(ids, index, { source: '语义地图' });
+}
+
+function playAiMapCluster() {
+  const data = state.aiMapData;
+  if (!data) return;
+  const pool = data.points
+    .filter((point) => state.aiMapSelected === null || point.cluster === state.aiMapSelected)
+    .map((point) => state.itemMap.get(point.id))
+    .filter(Boolean);
+  if (!pool.length) { toast('这个簇里没有可播放的媒体', { type: 'error' }); return; }
+  for (let index = pool.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [pool[index], pool[swap]] = [pool[swap], pool[index]];
+  }
+  const label = state.aiMapSelected === null ? '全部' : (state.aiMapSelected < 0 ? '未聚类' : '簇');
+  els.aiMapDialog.close();
+  player.open(pool, 0, { source: '语义地图 · ' + label });
 }
 
 async function clearWeakTags() {
@@ -1553,7 +2876,8 @@ function openEntry(entry) {
   recordOpen(item);
   const list = flattenEntries();
   const index = list.findIndex((candidate) => candidate.id === item.id);
-  player.open(list.length ? list : [item], Math.max(0, index), { source: '媒体库' });
+  const source = state.semantic.active ? '语义搜索 · ' + state.semantic.query : '媒体库';
+  player.open(list.length ? list : [item], Math.max(0, index), { source });
 }
 
 function flattenEntries() {
@@ -2396,6 +3720,7 @@ function openImportDialog() {
 function importKindLabel(kind) {
   if (kind === 'gofile') return 'Gofile 目录';
   if (kind === 'twitter') return 'Twitter 媒体';
+  if (kind === 'telegram') return 'Telegram 媒体';
   return '直链';
 }
 
@@ -2475,6 +3800,10 @@ function updateImportProgress(job) {
     text = '已取消导入';
   } else if (job.phase === 'scanning') {
     text = '正在扫描媒体库…';
+  } else if (job.phase === 'receiving') {
+    text = '正在接收 Telegram 媒体 ' + Math.min(job.fileIndex + 1, job.fileCount) + '/' + job.fileCount + ' 个文件' +
+      (job.current ? ' · ' + job.current : '') +
+      (job.bytesDone ? ' · ' + formatBytes(job.bytesDone) : '');
   } else {
     text = '正在下载 ' + Math.min(job.groupIndex + 1, job.groupCount) + '/' + job.groupCount + ' 个来源 · ' +
       Math.min(job.fileIndex + 1, job.fileCount) + '/' + job.fileCount + ' 个文件' +

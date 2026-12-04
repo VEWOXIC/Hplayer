@@ -385,6 +385,273 @@ async function resolveTwiclip(pageUrl) {
   }
 }
 
+
+const TELEGRAM_HOSTS = new Set(['t.me', 'telegram.me', 'telegram.dog']);
+const TELEGRAM_MAX_POSTS = 20;
+const TELEGRAM_MAX_FILES = 40;
+const TELEGRAM_MAX_PAGE_BYTES = 4 * 1024 * 1024;
+
+function isTelegramHost(host) {
+  const value = String(host || '').toLowerCase().replace(/^www\./, '');
+  return TELEGRAM_HOSTS.has(value);
+}
+
+function telegramChannelValid(name) {
+  return /^[A-Za-z0-9_]{2,64}$/.test(String(name || ''));
+}
+
+export function telegramUrlInfo(input) {
+  let parsed;
+  try { parsed = new URL(String(input)); } catch (err) { return null; }
+  if (!/^https?:$/.test(parsed.protocol)) return null;
+  if (!isTelegramHost(parsed.hostname)) return null;
+  let parts;
+  try { parts = parsed.pathname.split('/').filter(Boolean).map((part) => decodeURIComponent(part)); }
+  catch (err) { return null; }
+  if (!parts.length) return { kind: 'unsupported', reason: 'empty' };
+  const head = parts[0].toLowerCase();
+  if (head === 's') {
+    const channel = parts[1] || '';
+    if (!telegramChannelValid(channel)) return { kind: 'unsupported', reason: 'channel' };
+    const before = Number(parsed.searchParams.get('before')) || 0;
+    return {
+      kind: 'preview',
+      channel,
+      before: before > 0 ? before : 0,
+      url: 'https://t.me/s/' + channel + (before > 0 ? '?before=' + before : '')
+    };
+  }
+  if (head === 'c') return { kind: 'private' };
+  if (head === 'joinchat' || head.startsWith('+')) return { kind: 'invite' };
+  if (!telegramChannelValid(parts[0])) return { kind: 'unsupported', reason: 'channel' };
+  const channel = parts[0];
+  const idPart = parts[1] || '';
+  if (idPart && !/^\d{1,15}$/.test(idPart)) return { kind: 'unsupported', reason: 'post' };
+  const postId = Number(idPart) || 0;
+  if (postId > 0) {
+    return { kind: 'post', channel, postId, url: 'https://t.me/s/' + channel + '?before=' + (postId + 1) };
+  }
+  return { kind: 'preview', channel, before: 0, url: 'https://t.me/s/' + channel };
+}
+
+function htmlAttr(tag, name) {
+  const pattern = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", 'i');
+  const match = String(tag || '').match(pattern);
+  if (!match) return '';
+  return decodeEntities(match[1] !== undefined ? match[1] : match[2]);
+}
+
+function telegramMeta(html, name) {
+  const tags = String(html || '').match(/<meta\b[^>]*>/gi) || [];
+  for (const tag of tags) {
+    const key = htmlAttr(tag, 'property') || htmlAttr(tag, 'name');
+    if (key && key.toLowerCase() === name.toLowerCase()) {
+      const content = htmlAttr(tag, 'content').trim();
+      if (content) return content;
+    }
+  }
+  return '';
+}
+
+function absoluteTelegramMedia(value) {
+  let url = decodeEntities(value).trim().replace(/\\\//g, '/');
+  if (url.startsWith('//')) url = 'https:' + url;
+  if (!/^https?:\/\//i.test(url)) return '';
+  return url;
+}
+
+function telegramPhotoMedia(tag) {
+  const style = htmlAttr(tag, 'style');
+  const match = style.match(/background-image\s*:\s*url\(\s*(['"]?)(.*?)\1\s*\)/i);
+  if (!match) return '';
+  return absoluteTelegramMedia(match[2]);
+}
+
+function telegramOwnerName(html) {
+  const match = String(html || '').match(/<a\b[^>]*class="[^"]*tgme_widget_message_owner_name[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
+  if (!match) return '';
+  return decodeEntities(String(match[1]).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
+function parseTelegramMedia(chunk) {
+  const media = [];
+  const seen = new Set();
+  const tagRe = /<a\b[^>]*>|<video\b[^>]*>/gi;
+  let match;
+  while ((match = tagRe.exec(chunk))) {
+    const tag = match[0];
+    if (/^<video/i.test(tag)) {
+      const src = absoluteTelegramMedia(htmlAttr(tag, 'src') || htmlAttr(tag, 'data-src'));
+      if (!src || seen.has(src)) continue;
+      seen.add(src);
+      media.push({ index: match.index, kind: 'video', url: src });
+      continue;
+    }
+    const classes = htmlAttr(tag, 'class');
+    if (!/\btgme_widget_message_photo_wrap\b/.test(classes)) continue;
+    const src = telegramPhotoMedia(tag);
+    if (!src || seen.has(src)) continue;
+    seen.add(src);
+    media.push({ index: match.index, kind: 'image', url: src });
+  }
+  media.sort((a, b) => a.index - b.index);
+  return media.map((item) => ({ kind: item.kind, url: item.url }));
+}
+
+function telegramPostText(chunk) {
+  const match = chunk.match(/<div[^>]+class="[^"]*tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+  if (!match) return '';
+  return decodeEntities(match[1].replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+export function parseTelegramPage(html, pageUrl = '') {
+  const text = String(html || '');
+  const marks = [];
+  const markRe = /data-post="([^"]+)"/g;
+  let match;
+  while ((match = markRe.exec(text))) marks.push({ index: match.index, ref: match[1] });
+  let channel = '';
+  for (const mark of marks) {
+    const refChannel = mark.ref.split('/')[0];
+    if (refChannel) { channel = refChannel; break; }
+  }
+  if (!channel) {
+    const info = telegramUrlInfo(pageUrl);
+    channel = info && info.channel ? info.channel : '';
+  }
+  let channelName = (telegramOwnerName(text) || telegramMeta(text, 'og:title') || telegramMeta(text, 'twitter:title') || channel || 'Telegram').trim();
+  channelName = channelName
+    .replace(/^Telegram:\s*Contact\s*@/i, '')
+    .replace(/\s*[–—-]\s*Telegram$/i, '')
+    .trim() || channel || 'Telegram';
+  const posts = [];
+  const seen = new Set();
+  for (let i = 0; i < marks.length; i += 1) {
+    const start = marks[i].index;
+    const end = i + 1 < marks.length ? marks[i + 1].index : text.length;
+    const chunk = text.slice(start, end);
+    const postId = Number(String(marks[i].ref).split('/').pop()) || 0;
+    if (!postId || seen.has(postId)) continue;
+    const media = parseTelegramMedia(chunk);
+    if (!media.length) continue;
+    seen.add(postId);
+    posts.push({ postId, media, text: telegramPostText(chunk) });
+  }
+  return { channel, channelName, posts };
+}
+
+async function fetchTelegramPage(url) {
+  let res;
+  try {
+    res = await fetchRetry(url, {
+      headers: {
+        'user-agent': UA,
+        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
+      },
+      redirect: 'follow'
+    }, 2);
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err || '');
+    if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network/i.test(msg)) {
+      throw new Error('Telegram 网络请求失败（' + msg + '），请检查系统代理或稍后重试');
+    }
+    throw err;
+  }
+  if (!res.ok) throw new Error('Telegram 页面读取失败：HTTP ' + res.status);
+  const type = String(res.headers.get('content-type') || '');
+  if (type && !/text\/html|xhtml/i.test(type)) throw new Error('Telegram 返回的不是网页（' + type.split(';')[0] + '）');
+  return readTextLimited(res, TELEGRAM_MAX_PAGE_BYTES);
+}
+
+function telegramMediaExt(url, kind) {
+  let ext = '';
+  try { ext = path.extname(new URL(url).pathname).toLowerCase(); } catch (err) { ext = ''; }
+  if (kind === 'video' && VIDEO_EXT.has(ext)) return ext;
+  if (kind === 'image' && IMAGE_EXT.has(ext)) return ext;
+  return kind === 'video' ? '.mp4' : '.jpg';
+}
+
+function telegramMediaMime(kind, ext) {
+  if (kind === 'video') return ext === '.webm' ? 'video/webm' : 'video/mp4';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function telegramGroupTitle(channelName, post) {
+  const base = (channelName || 'Telegram') + ' · ' + post.postId;
+  const snippet = String(post.text || '').replace(/\s+/g, ' ').trim();
+  return snippet ? base + ' · ' + snippet.slice(0, 32) : base;
+}
+
+function telegramGroupsFromPosts(info, parsed, pageUrl) {
+  const groups = [];
+  let budget = TELEGRAM_MAX_FILES;
+  for (const post of parsed.posts.slice(0, TELEGRAM_MAX_POSTS)) {
+    if (budget <= 0) break;
+    const media = post.media.slice(0, Math.min(10, budget));
+    if (!media.length) continue;
+    budget -= media.length;
+    const channelSlug = info.channel || parsed.channel || 'channel';
+    const files = media.map((item, index) => {
+      const ext = telegramMediaExt(item.url, item.kind);
+      return {
+        url: item.url,
+        name: safeFilename('telegram-' + channelSlug + '-' + post.postId + '-' + (index + 1) + ext, 'telegram-media'),
+        size: 0,
+        type: telegramMediaMime(item.kind, ext)
+      };
+    });
+    groups.push({
+      title: telegramGroupTitle(parsed.channelName, post),
+      kind: 'telegram',
+      pageUrl: 'https://t.me/' + channelSlug + '/' + post.postId,
+      files
+    });
+  }
+  return groups;
+}
+
+async function resolveTelegram(pageUrl) {
+  const info = telegramUrlInfo(pageUrl);
+  if (!info) throw new Error('无法识别这个 Telegram 链接');
+  if (info.kind === 'private') {
+    throw new Error('这个链接属于 Telegram 私有频道/群，公开预览页读不到。请打开 web.telegram.org 对应对话，用浏览器插件「收集当前媒体」导入。');
+  }
+  if (info.kind === 'invite') {
+    throw new Error('这是 Telegram 邀请链接，不是频道预览页。请先加入该频道，再用 web.telegram.org + 浏览器插件导入。');
+  }
+  if (info.kind === 'unsupported') {
+    throw new Error('无法识别这个 Telegram 链接，只支持 t.me/<频道>、t.me/s/<频道> 或 t.me/<频道>/<消息编号>');
+  }
+  const html = await fetchTelegramPage(info.url);
+  const parsed = parseTelegramPage(html, pageUrl);
+  let posts = parsed.posts;
+  if (info.kind === 'post') {
+    posts = parsed.posts.filter((post) => post.postId === info.postId);
+    if (!posts.length) {
+      const embedUrl = 'https://t.me/' + info.channel + '/' + info.postId + '?embed=1&mode=tme';
+      try {
+        const embedHtml = await fetchTelegramPage(embedUrl);
+        const embedParsed = parseTelegramPage(embedHtml, pageUrl);
+        posts = embedParsed.posts.filter((post) => post.postId === info.postId);
+        if (posts.length) parsed.channelName = embedParsed.channelName || parsed.channelName;
+      } catch (err) { /* keep original error below */ }
+    }
+    if (!posts.length) {
+      throw new Error('没有在这个 Telegram 帖子里找到可下载的图片或视频（可能是纯文字、已删除，或需要登录）');
+    }
+  }
+  const groups = telegramGroupsFromPosts({ ...info, channel: info.channel || parsed.channel }, { ...parsed, posts }, pageUrl);
+  if (!groups.length) {
+    throw new Error('这个 Telegram 频道页最近没有可下载的图片或视频' + (info.kind === 'preview' ? '。可以打开具体帖子再试，或用浏览器插件导入已登录的 Telegram Web。' : ''));
+  }
+  return groups;
+}
+
 async function resolveDirect(url) {
   const probe = await headRemote(url);
   const type = probe.type;
@@ -411,6 +678,10 @@ export async function resolveImportUrls(urls, options = {}) {
       if (!group) group = await resolveDirect(url);
     } else if (host === 'twiclip.app' || host.endsWith('.twiclip.app')) {
       group = await resolveTwiclip(url);
+    } else if (isTelegramHost(host)) {
+      const telegramGroups = await resolveTelegram(url);
+      groups.push(...telegramGroups);
+      continue;
     } else {
       group = await resolveDirect(url);
     }

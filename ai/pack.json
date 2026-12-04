@@ -1,0 +1,15 @@
+{
+  "name": "HPlayer AI 语义模块",
+  "version": "0.11.0",
+  "description": "Local SigLIP2 image/video embeddings. No media leaves this machine.",
+  "defaultModel": "siglip2-so400m-patch14-224",
+  "models": {
+    "siglip2-so400m-patch14-224": {
+      "repo": "google/siglip2-so400m-patch14-224",
+      "label": "SigLIP2 So400m/14-224 (FP16)",
+      "approxBytes": 3800000000
+    }
+  },
+  "requirements": "requirements.txt",
+  "setup": "setup.ps1"
+}

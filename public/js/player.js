@@ -38,6 +38,7 @@ export class Player {
     this.tagList = byId('playerTagList');
     this.tagEmpty = byId('playerTagEmpty');
     this.tagManageBtn = byId('playerTagManageBtn');
+    this.similarBtn = byId('playerSimilarBtn');
     this.infoBtn = byId('playerInfoBtn');
     this.randomBtn = byId('playerRandomBtn');
     this.volume = byId('playerVolume');
@@ -82,6 +83,9 @@ export class Player {
     if (this.tagBtn) this.tagBtn.addEventListener('click', () => this.togglePanel('tags'));
     if (this.tagManageBtn) this.tagManageBtn.addEventListener('click', () => {
       if (this.callbacks.onManageTags) this.callbacks.onManageTags();
+    });
+    if (this.similarBtn) this.similarBtn.addEventListener('click', () => {
+      if (this.item && this.callbacks.onSimilar) this.callbacks.onSimilar(this.item);
     });
     byId('playerShuffleBtn').addEventListener('click', () => {
       if (this.callbacks.onShuffle) this.callbacks.onShuffle();
