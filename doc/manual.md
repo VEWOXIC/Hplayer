@@ -1,6 +1,6 @@
 # HolyPlayer 完整手册
 
-> 这是 HolyPlayer **v0.12.0** 的完整功能、配置与故障排查手册，面向想了解全部细节的读者。
+> 这是 HolyPlayer **v0.13.0** 的完整功能、配置与故障排查手册，面向想了解全部细节的读者。
 >
 > 只想快速上手？回到根目录的 [README](../README.md)。
 
@@ -252,6 +252,17 @@ HolyPlayer 会为每个媒体记录三个数字，作为随机播放的参考：
 
 内置深色影院主题和浅色主题，可在设置中切换。
 
+### 15. Agent 接入（MCP）
+
+HolyPlayer 自带一个零依赖的 stdio MCP 服务，路径是 mcp/server.mjs。它把本地 HTTP API 包装成工具，让支持 MCP 的 Harness / Agent 直接查看媒体、搜索、打标签、整理 Stack 和做 AI 语义检索，不需要打开额外窗口。
+
+- 先运行 HolyPlayer.exe，再在 MCP 客户端里配置 stdio server。
+- 默认自动探测 127.0.0.1:43110–43119；也可以设置 HOLYPLAYER_URL 或 HOLYPLAYER_PORT。
+- 能做的事：查看状态 / 源、扫描、分页浏览、读标签、创建 / 分配 / 删除标签、喜欢 / 屏蔽、合并 / 拆分 Stack、设置封面、AI 搜索、找相似、AI 标签预览与应用。
+- 故意不提供：删除媒体、删除源、合并源、导入下载、打开资源管理器。这些操作会移动或删除文件，必须由人在界面里确认。
+- 所有写操作立即写入 data/state.json，没有撤销栈；建议先小批量确认，再扩大范围。
+- 详细配置、工具表和示例见 [doc/mcp.md](mcp.md)，Agent Skill 见 [skills/holyplayer/SKILL.md](../skills/holyplayer/SKILL.md)。
+
 ---
 
 ## 快捷键
@@ -316,6 +327,7 @@ HEIC、RAW 等格式暂不支持。
 - 没有账号、遥测或云同步。普通浏览和随机播放不发起外部网络请求；只有你主动使用「从链接导入」或浏览器插件发送时，HolyPlayer 才会访问对应的 Gofile / X / Telegram / 媒体直链。
 - 缩略图在浏览器本地生成，并缓存在 IndexedDB 与系统临时目录 `%TEMP%\holyplayer-thumbs`；不会上传到任何外部服务。
 - AI 模块只在本机 `127.0.0.1` 启动独立推理进程，使用随机 Bearer 令牌；图片、视频和向量都不会上传。向量保存在 `data/ai/ai.sqlite`。
+- MCP 服务也只连接本机 HolyPlayer API，不直接读文件系统，不把媒体或标签发到外部。
 - 所有媒体源、喜欢、屏蔽、观看统计、标签、分组和设置都保存在本机的 `data/` 目录。
 - 独立窗口的 WebView2 配置和日志在 `%LOCALAPPDATA%\HolyPlayer`；删除它只会重置窗口缓存和日志。
 - 删除 `data/` 只会清除索引、标记和 AI 向量，不会删除媒体文件。
@@ -359,6 +371,10 @@ HEIC、RAW 等格式暂不支持。
 **AI 索引很慢 / 可以停止吗**
 
 图片很快，视频需要解码抽帧，数量多时可能要几十分钟。索引任务可以随时停止，已经完成的向量会保留；再次索引只会处理新增或修改过的媒体。
+
+**Agent / MCP 连不上 HolyPlayer**
+
+先确认 HolyPlayer 正在运行，且 mcp/server.mjs 的路径正确。MCP 默认探测 `43110–43119`；如果端口不在这个范围，设置 `HOLYPLAYER_URL` 或 `HOLYPLAYER_PORT`。手动运行 `runtime\node.exe mcp\server.mjs` 时，正常会在 stderr 看到 ready 日志，stdout 只输出 JSON-RPC。详见 [MCP 接入](mcp.md)。
 
 **AI 搜索、语义地图或 AI 标签没有结果**
 
@@ -410,6 +426,16 @@ HolyPlayer/
 ├─ ai.mjs                      # AI 模块的安装/启动/请求管理
 ├─ ai/                         # 可选 AI 包：sidecar.py、setup.ps1、模型与 Python 运行时（不随仓库提交）
 ├─ extension/                  # 浏览器扩展（Edge / Chrome，Manifest V3）
+├─ mcp/
+│  └─ server.mjs               # 零依赖 stdio MCP 服务，给 Harness Agent 用
+├─ skills/
+│  └─ holyplayer/
+│     └─ SKILL.md              # Agent Skill：媒体库管理流程与安全边界
+├─ doc/
+│  ├─ manual.md                # 本手册
+│  ├─ mcp.md                   # MCP 配置、工具表与示例
+│  └─ banner.svg
+├─ test/                       # Node 内置测试（MCP、Telegram 分块上传等）
 ├─ package.json
 ├─ public/
 │  ├─ index.html
