@@ -9,6 +9,7 @@
   "description": "Lightweight local media browser and random player",
   "scripts": {
     "start": "node server.mjs",
-    "dev": "node server.mjs --no-open"
+    "dev": "node server.mjs --no-open",
+    "test": "node --test"
   }
 }

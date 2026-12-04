@@ -12,7 +12,9 @@ import { createAIService } from './ai.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(APP_ROOT, 'public');
-const DATA_DIR = path.join(APP_ROOT, 'data');
+const DATA_DIR = process.env.HPLAYER_DATA_DIR
+  ? path.resolve(process.env.HPLAYER_DATA_DIR)
+  : path.join(APP_ROOT, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'hplayer-thumbs');
@@ -2170,6 +2172,281 @@ function importJobPublic(job) {
   };
 }
 
+
+const UPLOAD_ROOT_NAME = 'uploads';
+const MAX_UPLOAD_CHUNK = 4 * 1024 * 1024;
+const MAX_UPLOAD_FILES = 300;
+const UPLOAD_STALE_MS = 10 * 60 * 1000;
+
+function uploadRootDir() {
+  return path.join(DATA_DIR, UPLOAD_ROOT_NAME);
+}
+
+function sniffMediaExt(head) {
+  if (!head || head.length < 12) return '';
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return '.jpg';
+  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return '.png';
+  if (head.toString('ascii', 0, 4) === 'GIF8') return '.gif';
+  if (head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP') return '.webp';
+  if (head.toString('ascii', 4, 8) === 'ftyp') return '.mp4';
+  if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return '.webm';
+  return '';
+}
+
+async function sniffFileExt(filePath) {
+  const handle = await fsp.open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(12);
+    const result = await handle.read(buf, 0, 12, 0);
+    return sniffMediaExt(buf.subarray(0, result.bytesRead || 0));
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+function normalizeUploadGroups(input) {
+  if (!Array.isArray(input) || !input.length) throw new Error('没有要上传的媒体');
+  if (input.length > 50) throw new Error('一次最多上传 50 组媒体');
+  let total = 0;
+  const groups = input.map((group) => {
+    const rawFiles = Array.isArray(group && group.files) ? group.files : [];
+    const files = rawFiles.map((file) => {
+      const name = String((file && file.name) || '').trim();
+      if (!name) throw new Error('上传文件缺少文件名');
+      const size = Number(file && file.size) || 0;
+      if (!(size >= 0)) throw new Error('文件大小不合法');
+      total += 1;
+      return { name: name.slice(0, 200), type: String((file && file.type) || ''), size, received: 0, tmpPath: '' };
+    });
+    if (!files.length) throw new Error('有一个分组没有文件');
+    return {
+      title: String((group && group.title) || '导入').slice(0, 120),
+      kind: String((group && group.kind) || 'telegram'),
+      pageUrl: String((group && group.pageUrl) || ''),
+      files
+    };
+  });
+  if (total > MAX_UPLOAD_FILES) throw new Error('一次最多上传 ' + MAX_UPLOAD_FILES + ' 个文件');
+  return groups;
+}
+
+async function beginUploadJob(body) {
+  if (importJob && importJob.status === 'running') throw new Error('已有导入任务正在进行，请稍候');
+  const source = sourceById(body.sourceId) || state.sources.find((candidate) => candidate.enabled);
+  if (!source) throw new Error('请先在 HPlayer 里添加一个媒体源');
+  const groups = normalizeUploadGroups(body.groups);
+  const id = 'up_' + crypto.randomBytes(6).toString('hex');
+  const dir = path.join(uploadRootDir(), id);
+  await fsp.mkdir(dir, { recursive: true });
+  let fileCount = 0;
+  let bytesTotal = 0;
+  for (let gi = 0; gi < groups.length; gi += 1) {
+    for (let fi = 0; fi < groups[gi].files.length; fi += 1) {
+      const file = groups[gi].files[fi];
+      file.tmpPath = path.join(dir, gi + '-' + fi + '.part');
+      fileCount += 1;
+      bytesTotal += file.size;
+    }
+  }
+  const job = {
+    id,
+    mode: 'upload',
+    status: 'running',
+    phase: 'receiving',
+    sourceId: source.id,
+    stack: body.stack !== false,
+    groupIndex: 0,
+    groupCount: groups.length,
+    fileIndex: 0,
+    fileCount,
+    current: '',
+    bytesDone: 0,
+    bytesTotal,
+    imported: 0,
+    failed: 0,
+    error: '',
+    startedAt: nowMs(),
+    finishedAt: 0,
+    lastChunkAt: nowMs(),
+    groups,
+    controller: new AbortController(),
+    cancelled: false,
+    uploadDir: dir
+  };
+  importJob = job;
+  broadcast({ type: 'import-start', job: importJobPublic(job) });
+  return job;
+}
+
+function activeUploadJob(id) {
+  if (!id || !importJob || importJob.id !== id) return null;
+  return importJob;
+}
+
+async function cleanupUploadDir(job) {
+  if (!job || !job.uploadDir) return;
+  await fsp.rm(job.uploadDir, { recursive: true, force: true }).catch(() => {});
+}
+
+function readBinaryBody(req, limit) {
+  const declared = Number(req.headers['content-length']) || 0;
+  if (declared > limit) {
+    const err = new Error('单个分块不能超过 ' + Math.round(limit / 1024 / 1024) + 'MB');
+    err.status = 413;
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let failed = false;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > limit) {
+        failed = true;
+        const err = new Error('单个分块不能超过 ' + Math.round(limit / 1024 / 1024) + 'MB');
+        err.status = 413;
+        reject(err);
+        req.pause();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (failed) return;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (!failed) { failed = true; reject(err); }
+    });
+  });
+}
+
+async function writeUploadChunk(job, gi, fi, offset, buffer) {
+  if (job.cancelled) throw new Error('已取消');
+  const group = job.groups[gi];
+  const file = group && group.files[fi];
+  if (!file) throw new Error('上传文件不存在');
+  if (offset !== file.received) {
+    const err = new Error('上传位置不连续，请重试');
+    err.received = file.received;
+    err.status = 409;
+    throw err;
+  }
+  if (file.size && file.received + buffer.length > file.size) {
+    const err = new Error('上传内容超出声明大小');
+    err.status = 409;
+    throw err;
+  }
+  await fsp.appendFile(file.tmpPath, buffer);
+  file.received += buffer.length;
+  job.bytesDone += buffer.length;
+  job.groupIndex = gi;
+  job.fileIndex = fi;
+  job.current = file.name;
+  job.lastChunkAt = nowMs();
+  return file;
+}
+
+async function moveUploadedFile(src, dest) {
+  try {
+    await fsp.rename(src, dest);
+  } catch (err) {
+    if (err.code !== 'EXDEV') throw err;
+    await fsp.copyFile(src, dest);
+    await fsp.rm(src, { force: true });
+  }
+}
+
+async function applyImportStacking(job, importedGroups) {
+  if (!job.stack) return;
+  let added = 0;
+  for (const group of importedGroups) {
+    const ids = group.destinations.map((dest) => mediaId(dest)).filter((id) => itemById.has(id));
+    if (ids.length < 2) continue;
+    const unique = [...new Set(ids)];
+    const groupId = 'm_' + shortHash(unique.slice().sort().join('|'));
+    if (state.manualGroups.some((item) => item.id === groupId)) continue;
+    state.manualGroups.push({ id: groupId, itemIds: unique, label: group.title, createdAt: nowMs() });
+    added += 1;
+  }
+  if (added) {
+    await saveState();
+    rebuildLibrary();
+    await saveCache();
+  }
+}
+
+async function finishUploadJob(job) {
+  if (job.cancelled) throw new Error('已取消');
+  const missing = [];
+  for (const group of job.groups) {
+    for (const file of group.files) {
+      if (!file.received) missing.push(file.name);
+      else if (file.size && file.received !== file.size) missing.push(file.name);
+    }
+  }
+  if (missing.length) {
+    throw new Error('还有文件没有上传完成：' + missing.slice(0, 3).join('、') + (missing.length > 3 ? ' 等 ' + missing.length + ' 个' : ''));
+  }
+  const source = sourceById(job.sourceId);
+  if (!source) throw new Error('目标媒体源不存在');
+  const root = path.join(source.path, IMPORT_ROOT_NAME);
+  await fsp.mkdir(root, { recursive: true });
+  job.phase = 'saving';
+  broadcast({ type: 'import-progress', job: importJobPublic(job) });
+  const importedGroups = [];
+  for (let gi = 0; gi < job.groups.length; gi += 1) {
+    if (job.cancelled) throw new Error('已取消');
+    const group = job.groups[gi];
+    const dir = importGroupDir(root, group.title);
+    await fsp.mkdir(dir, { recursive: true });
+    const destinations = [];
+    for (let fi = 0; fi < group.files.length; fi += 1) {
+      if (job.cancelled) throw new Error('已取消');
+      const file = group.files[fi];
+      job.groupIndex = gi;
+      job.fileIndex = fi;
+      job.current = file.name;
+      let name = safeFilename(file.name || 'telegram-media', 'telegram-media');
+      const sniffed = await sniffFileExt(file.tmpPath);
+      if (sniffed) {
+        const ext = path.extname(name).toLowerCase();
+        if (ext !== sniffed) name = (ext ? name.slice(0, name.length - ext.length) : name) + sniffed;
+      }
+      const dest = uniquePath(dir, name);
+      await moveUploadedFile(file.tmpPath, dest);
+      job.imported += 1;
+      destinations.push(dest);
+      broadcast({ type: 'import-progress', job: importJobPublic(job) });
+    }
+    importedGroups.push({ title: group.title, kind: group.kind, pageUrl: group.pageUrl, destinations });
+  }
+  job.phase = 'scanning';
+  job.current = '';
+  broadcast({ type: 'import-progress', job: importJobPublic(job) });
+  await scanAllSources({ sourceIds: [job.sourceId], force: true });
+  await applyImportStacking(job, importedGroups);
+  job.library = currentLibrary;
+  job.status = 'done';
+  job.phase = 'done';
+  job.finishedAt = nowMs();
+  broadcast({ type: 'import-done', job: importJobPublic(job), library: currentLibrary, state: publicState() });
+  return job;
+}
+
+async function abortUploadJob(job, reason) {
+  if (!job) return;
+  job.cancelled = true;
+  job.controller.abort();
+  job.status = 'cancelled';
+  job.phase = 'cancelled';
+  job.error = reason || '';
+  job.finishedAt = nowMs();
+  await cleanupUploadDir(job);
+  broadcast({ type: 'import-cancelled', job: importJobPublic(job) });
+}
+
 function importGroupDir(root, title) {
   const safe = safeFilename(title || '导入', '导入').replace(/[. ]+$/g, '').slice(0, 80) || '导入';
   return path.join(root, safe);
@@ -2220,24 +2497,8 @@ async function runImportJob(job, groups) {
   job.phase = 'scanning';
   job.current = '';
   broadcast({ type: 'import-progress', job: importJobPublic(job) });
-  const lib = await scanAllSources({ sourceIds: [job.sourceId], force: true });
-  if (job.stack) {
-    let added = 0;
-    for (const group of importedGroups) {
-      const ids = group.destinations.map((dest) => mediaId(dest)).filter((id) => itemById.has(id));
-      if (ids.length < 2) continue;
-      const unique = [...new Set(ids)];
-      const groupId = 'm_' + shortHash(unique.slice().sort().join('|'));
-      if (state.manualGroups.some((item) => item.id === groupId)) continue;
-      state.manualGroups.push({ id: groupId, itemIds: unique, label: group.title, createdAt: nowMs() });
-      added += 1;
-    }
-    if (added) {
-      await saveState();
-      rebuildLibrary();
-      await saveCache();
-    }
-  }
+  await scanAllSources({ sourceIds: [job.sourceId], force: true });
+  await applyImportStacking(job, importedGroups);
   job.library = currentLibrary;
   job.status = 'done';
   job.phase = 'done';
@@ -2432,8 +2693,81 @@ async function handleApi(req, res, pathname, url) {
       state: publicState()
     });
   }
+  if (pathname === '/api/import/upload/begin' && method === 'POST') {
+    const body = await readJsonBody(req);
+    try {
+      const job = await beginUploadJob(body);
+      return sendJson(res, 200, {
+        ok: true,
+        uploadId: job.id,
+        job: importJobPublic(job),
+        source: sourceSummary(sourceById(job.sourceId))
+      });
+    } catch (err) {
+      return sendJson(res, 409, { error: err.message || '无法开始上传' });
+    }
+  }
+  if (pathname === '/api/import/upload/chunk' && method === 'POST') {
+    const job = activeUploadJob(url.searchParams.get('uploadId') || '');
+    if (!job) return sendJson(res, 404, { error: '上传任务不存在或已结束' });
+    if (job.mode !== 'upload') return sendJson(res, 400, { error: '不是上传任务' });
+    if (job.status !== 'running') return sendJson(res, 409, { error: '上传任务已结束', job: importJobPublic(job) });
+    const gi = Number(url.searchParams.get('gi'));
+    const fi = Number(url.searchParams.get('fi'));
+    const offset = Number(url.searchParams.get('offset'));
+    if (!Number.isInteger(gi) || !Number.isInteger(fi) || !Number.isInteger(offset) || gi < 0 || fi < 0 || offset < 0) {
+      return sendJson(res, 400, { error: '上传位置不合法' });
+    }
+    let buffer;
+    try {
+      buffer = await readBinaryBody(req, MAX_UPLOAD_CHUNK);
+    } catch (err) {
+      return sendJson(res, err.status || 400, { error: err.message });
+    }
+    if (!buffer.length) return sendJson(res, 400, { error: '上传内容为空' });
+    try {
+      const file = await writeUploadChunk(job, gi, fi, offset, buffer);
+      broadcast({ type: 'import-progress', job: importJobPublic(job) });
+      return sendJson(res, 200, { ok: true, received: file.received, size: file.size });
+    } catch (err) {
+      return sendJson(res, err.status || 400, { error: err.message, received: err.received });
+    }
+  }
+  if (pathname === '/api/import/upload/finish' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const job = activeUploadJob(String(body.uploadId || ''));
+    if (!job) return sendJson(res, 404, { error: '上传任务不存在或已结束' });
+    if (job.mode !== 'upload') return sendJson(res, 400, { error: '不是上传任务' });
+    if (job.status !== 'running') return sendJson(res, 409, { error: '上传任务已结束', job: importJobPublic(job) });
+    try {
+      await finishUploadJob(job);
+      await cleanupUploadDir(job);
+      return sendJson(res, 200, { ok: true, job: importJobPublic(job), library: libraryPayload(), state: publicState() });
+    } catch (err) {
+      job.status = job.cancelled ? 'cancelled' : 'error';
+      job.phase = job.status;
+      job.error = err.message || String(err);
+      job.finishedAt = nowMs();
+      await cleanupUploadDir(job);
+      if (!job.cancelled) console.error('Upload import failed:', err);
+      broadcast({ type: job.cancelled ? 'import-cancelled' : 'import-error', job: importJobPublic(job) });
+      return sendJson(res, 400, { error: job.error, job: importJobPublic(job) });
+    }
+  }
+  if (pathname === '/api/import/upload/abort' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const job = activeUploadJob(String(body.uploadId || ''));
+    if (!job) return sendJson(res, 404, { error: '上传任务不存在或已结束' });
+    if (job.mode !== 'upload') return sendJson(res, 400, { error: '不是上传任务' });
+    if (job.status === 'running') await abortUploadJob(job);
+    return sendJson(res, 200, { ok: true });
+  }
   if (pathname === '/api/import/cancel' && method === 'POST') {
     if (!importJob || importJob.status !== 'running') return sendJson(res, 404, { error: '没有正在进行的导入' });
+    if (importJob.mode === 'upload') {
+      await abortUploadJob(importJob);
+      return sendJson(res, 200, { ok: true });
+    }
     importJob.cancelled = true;
     importJob.controller.abort();
     importJob.status = 'cancelled';
@@ -3202,6 +3536,7 @@ if (HOST_PIPE) {
 
 await fsp.mkdir(DATA_DIR, { recursive: true });
 await fsp.mkdir(THUMB_DIR, { recursive: true }).catch(() => {});
+await fsp.rm(uploadRootDir(), { recursive: true, force: true }).catch(() => {});
 pruneThumbFiles().catch(() => {});
 await loadState();
 await loadCache();
@@ -3230,10 +3565,18 @@ server.listen(PORT, '127.0.0.1', () => {
   if (!NO_OPEN) setTimeout(() => openBrowser(URL_BASE), 350);
 });
 
+setInterval(() => {
+  if (!importJob || importJob.mode !== 'upload' || importJob.status !== 'running') return;
+  const last = importJob.lastChunkAt || importJob.startedAt || 0;
+  if (nowMs() - last < UPLOAD_STALE_MS) return;
+  abortUploadJob(importJob, '上传超时（超过 10 分钟没有收到新分块）').catch(() => {});
+}, 60000).unref();
+
 if (!NO_IDLE) {
   setInterval(() => {
     if (sseClients.size > 0 || activeRequests > 0) return;
     if (mergeJob && mergeJob.status === 'running') return;
+    if (importJob && importJob.status === 'running') return;
     if (nowMs() - lastActivity > 15 * 60 * 1000) {
       console.log('Idle timeout, shutting down.');
       shutdown(0);
