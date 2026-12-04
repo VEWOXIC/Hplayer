@@ -17,7 +17,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'hplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.10.1';
+const VERSION = '0.10.2';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HPLAYER_NO_OPEN === '1';
@@ -2828,6 +2828,34 @@ async function handleApi(req, res, pathname, url) {
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
     }
+  }
+  if (pathname === '/api/ai/search-stream' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    const query = String(body.query || '').trim();
+    if (!query) return sendJson(res, 400, { error: '请输入搜索词' });
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no'
+    });
+    let closed = false;
+    res.on('close', () => { closed = true; });
+    try {
+      for await (const event of ai.searchStream({ query, limit: body.limit, batchSize: body.batchSize })) {
+        if (closed) break;
+        res.write(JSON.stringify(event) + '\n');
+      }
+    } catch (err) {
+      if (!closed) {
+        try { res.write(JSON.stringify({ type: 'error', error: err.message }) + '\n'); } catch (writeErr) { /* ignore */ }
+      }
+    } finally {
+      if (!closed) {
+        try { res.end(); } catch (endErr) { /* ignore */ }
+      }
+    }
+    return;
   }
   if (pathname === '/api/ai/search' && method === 'POST') {
     const body = await readJsonBody(req);

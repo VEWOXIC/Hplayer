@@ -294,6 +294,55 @@ export function createAIService(options = {}) {
     return request('/search', payload, 60000);
   }
 
+  async function* searchStream(payload) {
+    await start();
+    if (!port) throw new Error('AI 模块端口未就绪');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180000);
+    let reader = null;
+    try {
+      const response = await fetch('http://127.0.0.1:' + port + '/search-stream', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        let message = '语义搜索失败：HTTP ' + response.status;
+        try {
+          const data = JSON.parse(text);
+          if (data && data.error) message = data.error;
+        } catch (err) { /* ignore */ }
+        throw new Error(message);
+      }
+      if (!response.body) throw new Error('AI 模块没有返回流式结果');
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index = buffer.indexOf('\n');
+        while (index >= 0) {
+          const line = buffer.slice(0, index).trim();
+          buffer = buffer.slice(index + 1);
+          if (line) yield JSON.parse(line);
+          index = buffer.indexOf('\n');
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) yield JSON.parse(buffer.trim());
+    } catch (err) {
+      if (err.name === 'AbortError') throw new Error('语义搜索超时');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (reader) { try { await reader.cancel(); } catch (err) { /* ignore */ } }
+    }
+  }
+
   async function similar(payload) {
     return request('/similar', payload, 60000);
   }
@@ -341,6 +390,7 @@ export function createAIService(options = {}) {
     cancel,
     scoreTag,
     search,
+    searchStream,
     similar,
     map,
     installInfo,

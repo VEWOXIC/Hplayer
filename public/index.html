@@ -61,12 +61,15 @@
         <span id="folderLabel">选择文件夹</span>
         <svg class="icon chevron"><use href="#i-chevron-down"></use></svg>
       </button>
-      <label class="search-box" title="输入后按回车，可按画面语义搜索">
-        <svg class="icon"><use href="#i-search"></use></svg>
-        <input id="searchInput" type="search" placeholder="搜索文件名或路径，回车按画面搜索" autocomplete="off" spellcheck="false">
-        <button id="searchAiBtn" class="search-ai" type="button" title="按画面语义搜索（回车）" hidden><svg class="icon"><use href="#i-sparkles"></use></svg></button>
-        <kbd>/</kbd>
-      </label>
+      <div class="search-wrap">
+        <label class="search-box" title="输入时按文件名筛选，也可在建议里按画面语义搜索">
+          <svg class="icon"><use href="#i-search"></use></svg>
+          <input id="searchInput" type="search" placeholder="搜索文件名或路径" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="searchSuggest" aria-expanded="false">
+          <button id="searchAiBtn" class="search-ai" type="button" title="按画面语义搜索" hidden><svg class="icon"><use href="#i-sparkles"></use></svg></button>
+          <kbd>/</kbd>
+        </label>
+        <div id="searchSuggest" class="search-suggest" role="listbox" aria-label="搜索建议" hidden></div>
+      </div>
       <div class="top-actions">
         <button id="randomBtn" class="btn btn-primary" title="按偏好随机播放 (R)">
           <svg class="icon"><use href="#i-shuffle"></use></svg>
@@ -136,6 +139,11 @@
     <div id="semanticBar" class="semantic-bar" hidden>
       <div class="semantic-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
       <div class="semantic-copy"><strong id="semanticTitle"></strong><span id="semanticMeta"></span></div>
+      <label id="semanticThresholdWrap" class="semantic-threshold" title="只显示相似度高于这个门槛的结果">
+        <span>门槛</span>
+        <input id="semanticThreshold" type="range" min="25" max="95" step="5" value="60">
+        <b id="semanticThresholdValue">60%</b>
+      </label>
       <button id="semanticRetryBtn" type="button" class="btn btn-ghost btn-sm" hidden>重试</button>
       <button id="semanticClearBtn" type="button" class="btn btn-ghost btn-sm">返回普通浏览</button>
     </div>
@@ -185,7 +193,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.10.1</span>
+        <span id="versionLabel" class="version">v0.10.2</span>
       </div>
     </footer>
   </div>

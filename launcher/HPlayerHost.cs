@@ -16,9 +16,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HPlayer")]
 [assembly: AssemblyDescription("Local media browser and random player")]
 [assembly: AssemblyProduct("HPlayer")]
-[assembly: AssemblyVersion("0.10.1.0")]
-[assembly: AssemblyFileVersion("0.10.1.0")]
-[assembly: AssemblyInformationalVersion("0.10.1")]
+[assembly: AssemblyVersion("0.10.2.0")]
+[assembly: AssemblyFileVersion("0.10.2.0")]
+[assembly: AssemblyInformationalVersion("0.10.2")]
 
 namespace HPlayer
 {

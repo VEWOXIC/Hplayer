@@ -106,6 +106,12 @@ const state = {
     loading: false,
     query: '',
     rows: [],
+    all: new Map(),
+    scanned: 0,
+    total: 0,
+    topScore: 0,
+    cutoff: 0,
+    threshold: 0.6,
     error: '',
     token: 0
   }
@@ -124,6 +130,11 @@ let stackPopoverCloseTimer = 0;
 let dragHint = null;
 let sse = null;
 let searchTimer = 0;
+let semanticStreamController = null;
+let semanticRenderTimer = 0;
+let searchSuggestState = { open: false, query: '', rows: [], active: -1 };
+const SEMANTIC_MAX_CANDIDATES = 600;
+const SEMANTIC_THRESHOLD_KEY = 'hplayer.semantic-threshold';
 let tagPopover = null;
 let tagPopoverList = null;
 let tagPopoverEntry = null;
@@ -180,8 +191,8 @@ function cacheEls() {
   [
     'welcome', 'emptyState', 'emptyTitle', 'emptyText', 'grid', 'gridSentinel', 'loadingMore',
     'welcomePickBtn', 'welcomePathBtn', 'emptyPickBtn', 'emptyRefreshBtn', 'folderBtn', 'folderLabel',
-    'searchInput', 'searchAiBtn', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
-    'semanticClearBtn', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn',
+    'searchInput', 'searchAiBtn', 'searchSuggest', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
+    'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn',
     'typeChips', 'sortSelect',
     'densityButtons', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
@@ -324,7 +335,10 @@ function bindUi() {
   });
 
   els.searchInput.addEventListener('input', () => {
+    const value = els.searchInput.value;
     updateSearchAffordance();
+    if (value.trim()) renderSearchSuggest(value.trim());
+    else closeSearchSuggest();
     if (state.semantic.active || state.semantic.loading || state.semantic.error) resetSemanticState();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -332,21 +346,72 @@ function bindUi() {
       renderAll({ resetScroll: true });
     }, 160);
   });
+  els.searchInput.addEventListener('focus', () => {
+    if (els.searchInput.value.trim()) renderSearchSuggest(els.searchInput.value.trim());
+  });
+  els.searchInput.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (document.activeElement === els.searchInput) return;
+      if (els.searchSuggest && els.searchSuggest.contains(document.activeElement)) return;
+      closeSearchSuggest();
+    }, 140);
+  });
   els.searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
+      if (searchSuggestState.open) {
+        event.preventDefault();
+        closeSearchSuggest();
+        return;
+      }
       event.preventDefault();
       clearSemanticSearch({ clearInput: true });
       els.searchInput.blur();
       return;
     }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!searchSuggestState.open) renderSearchSuggest(els.searchInput.value.trim());
+      if (!searchSuggestState.open) return;
+      event.preventDefault();
+      moveSearchSuggest(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
       clearTimeout(searchTimer);
-      state.query = els.searchInput.value.trim();
-      runSemanticSearch(state.query);
+      if (searchSuggestState.open && searchSuggestState.active >= 0) {
+        activateSearchSuggestRow(searchSuggestState.active);
+        return;
+      }
+      applyRuleSearch(els.searchInput.value);
     }
   });
-
+  els.searchSuggest.addEventListener('mousedown', (event) => event.preventDefault());
+  els.searchSuggest.addEventListener('mouseover', (event) => {
+    const row = event.target.closest('[data-suggest-index]');
+    if (row) setSearchSuggestActive(Number(row.getAttribute('data-suggest-index')));
+  });
+  els.searchSuggest.addEventListener('click', (event) => {
+    const semanticRow = event.target.closest('[data-suggest-semantic]');
+    if (semanticRow) { triggerSemanticFromSuggest(searchSuggestState.query); return; }
+    const allRow = event.target.closest('[data-suggest-all]');
+    if (allRow) { applyRuleSearch(searchSuggestState.query); return; }
+    const row = event.target.closest('[data-suggest-index]');
+    if (row) activateSearchSuggestRow(Number(row.getAttribute('data-suggest-index')));
+  });
+  if (els.semanticThreshold) els.semanticThreshold.addEventListener('input', () => {
+    const value = clamp(Number(els.semanticThreshold.value) / 100, 0.25, 0.95);
+    state.semantic.threshold = value;
+    try { localStorage.setItem(SEMANTIC_THRESHOLD_KEY, String(value)); } catch (err) { /* ignore */ }
+    recomputeSemanticRows();
+    updateSemanticBar();
+    renderAll({ resetScroll: false });
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!searchSuggestState.open) return;
+    if (els.searchSuggest && els.searchSuggest.contains(event.target)) return;
+    if (els.searchInput && (event.target === els.searchInput || els.searchInput.contains(event.target))) return;
+    closeSearchSuggest();
+  });
   els.typeChips.addEventListener('click', (event) => {
     const button = event.target.closest('[data-type]');
     if (!button) return;
@@ -462,13 +527,17 @@ function handleGlobalKey(event) {
     toast('快捷键：/ 搜索 · R 随机 · T 标签 · A AI 语义 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
   }
 }
+function loadSemanticThreshold() {
+  try {
+    const saved = Number(localStorage.getItem(SEMANTIC_THRESHOLD_KEY));
+    if (Number.isFinite(saved) && saved >= 0.25 && saved <= 0.95) state.semantic.threshold = saved;
+  } catch (err) { /* ignore */ }
+}
 
 async function init() {
   cacheEls();
+  loadSemanticThreshold();
   bindUi();
-  player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
-  setTheme(state.settings.theme);
-  els.grid.dataset.size = state.settings.gridSize;
   setupObservers();
   setupSse();
   try {
@@ -683,23 +752,324 @@ function matchesQuery(item, query) {
   return haystack.includes(query);
 }
 
+function matchesStackQuery(item, query) {
+  if (!query || !item.stackId) return false;
+  const stack = state.stackMap.get(item.stackId);
+  return !!stack && String(stack.label || '').toLowerCase().includes(query);
+}
+
 function updateSearchAffordance() {
   if (!els.searchAiBtn || !els.searchInput) return;
   const value = els.searchInput.value.trim();
   const box = els.searchInput.closest('.search-box');
   if (box) box.classList.toggle('has-query', !!value);
   els.searchAiBtn.hidden = !value;
-  els.searchAiBtn.title = aiInstalled() ? '按画面语义搜索（回车）' : '按画面语义搜索（需要先安装 AI）';
+  els.searchAiBtn.title = aiInstalled() ? '按画面语义搜索' : '按画面语义搜索（需要先安装 AI）';
+}
+
+function collectRuleEntries(query) {
+  return buildEntries({ query, ruleOnly: true, collectOnly: true });
+}
+
+function searchSuggestEntries(query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return [];
+  const rows = collectRuleEntries(q);
+  function rankOf(entry) {
+    const name = String(entry.name || '').toLowerCase();
+    if (name === q) return 0;
+    if (name.startsWith(q)) return 1;
+    if (name.includes(q)) return 2;
+    const item = entry.cover || (entry.items && entry.items[0]);
+    const rel = String((item && item.rel) || '').toLowerCase();
+    if (rel.includes(q)) return 3;
+    return 4;
+  }
+  return rows
+    .map((entry) => ({ entry, rank: rankOf(entry) + (entry.type === 'stack' ? 0.25 : 0) }))
+    .sort((a, b) => a.rank - b.rank || (b.entry.time || 0) - (a.entry.time || 0))
+    .map((row) => row.entry);
+}
+
+function appendSearchHighlight(parent, text, query) {
+  const value = String(text || '');
+  const q = String(query || '').toLowerCase();
+  if (!q) { parent.append(document.createTextNode(value)); return; }
+  const lower = value.toLowerCase();
+  let from = 0;
+  let at = lower.indexOf(q);
+  if (at < 0) { parent.append(document.createTextNode(value)); return; }
+  while (at >= 0) {
+    if (at > from) parent.append(document.createTextNode(value.slice(from, at)));
+    const mark = document.createElement('mark');
+    mark.textContent = value.slice(at, at + q.length);
+    parent.append(mark);
+    from = at + q.length;
+    at = lower.indexOf(q, from);
+  }
+  if (from < value.length) parent.append(document.createTextNode(value.slice(from)));
+}
+
+function suggestionDirectory(item) {
+  const rel = String((item && item.rel) || '');
+  const parts = rel.split(/[\\/]/).filter(Boolean);
+  parts.pop();
+  return parts.join(' / ');
+}
+
+function suggestionMeta(entry) {
+  if (entry.type === 'stack') {
+    const images = entry.items.filter((item) => item.kind === 'image').length;
+    const videos = entry.items.filter((item) => item.kind === 'video').length;
+    const bits = [];
+    if (images) bits.push(images + ' 图');
+    if (videos) bits.push(videos + ' 视频');
+    const dir = suggestionDirectory(entry.cover);
+    if (dir) bits.push(dir);
+    return bits.join(' · ');
+  }
+  const item = entry.cover;
+  const dir = suggestionDirectory(item);
+  const bits = [item.kind === 'video' ? '视频' : '图片'];
+  if (dir) bits.push(dir);
+  return bits.join(' · ');
+}
+
+function hydrateSuggestionThumb(box, item) {
+  const img = document.createElement('img');
+  img.alt = '';
+  img.decoding = 'async';
+  box.append(img);
+  getThumb(item, { priority: true }).then((url) => {
+    if (!url || !img.isConnected) return;
+    img.onload = () => box.classList.add('has-thumb');
+    img.src = url;
+  }).catch(() => {});
+}
+
+function makeSearchSuggestRow(entry, index, query) {
+  const button = el('button', 'search-suggest-row');
+  button.type = 'button';
+  button.dataset.suggestIndex = String(index);
+  button.setAttribute('role', 'option');
+  const thumb = el('div', 'search-suggest-thumb');
+  thumb.append(icon(entry.type === 'stack' ? 'stack' : (entry.cover.kind === 'video' ? 'video' : 'image')));
+  hydrateSuggestionThumb(thumb, entry.cover);
+  const text = el('div', 'search-suggest-text');
+  const name = el('strong', 'search-suggest-name');
+  appendSearchHighlight(name, entry.name, query);
+  text.append(name, el('span', 'search-suggest-meta', suggestionMeta(entry)));
+  button.append(thumb, text, el('span', 'search-suggest-tag', entry.type === 'stack' ? '分组' : (entry.cover.kind === 'video' ? '视频' : '图片')));
+  return button;
+}
+
+function renderSearchSuggest(query) {
+  const text = String(query || '').trim();
+  if (!els.searchSuggest) return;
+  if (!text) { closeSearchSuggest(); return; }
+  const found = searchSuggestEntries(text);
+  const rows = found.slice(0, 6);
+  searchSuggestState = { open: true, query: text, rows, total: found.length, active: -1 };
+  const box = els.searchSuggest;
+  box.replaceChildren();
+  const head = el('div', 'search-suggest-head');
+  head.append(el('span', '', '文件名匹配'), el('span', '', found.length + ' 项'));
+  box.append(head);
+  if (rows.length) {
+    rows.forEach((entry, index) => box.append(makeSearchSuggestRow(entry, index, text)));
+    if (found.length > rows.length) {
+      const all = el('button', 'search-suggest-row search-suggest-all');
+      all.type = 'button';
+      all.dataset.suggestAll = '1';
+      all.append(document.createTextNode('查看全部 ' + found.length + ' 项'));
+      box.append(all);
+    }
+  } else {
+    box.append(el('p', 'search-suggest-empty', '没有匹配的文件名，可以试试按画面语义搜索。'));
+  }
+  box.append(el('div', 'search-suggest-sep'));
+  const semantic = el('button', 'search-suggest-row search-suggest-semantic');
+  semantic.type = 'button';
+  semantic.dataset.suggestSemantic = '1';
+  const ai = el('div', 'search-suggest-ai');
+  ai.append(icon('sparkles'));
+  const copy = el('div', 'search-suggest-text');
+  copy.append(el('strong', 'search-suggest-name', '按照语义搜索「' + text + '」'));
+  copy.append(el('span', 'search-suggest-meta', aiInstalled() && aiEnabled() ? '用 SigLIP2 理解画面内容，边扫描边出结果' : '需要先在 AI 语义面板安装模型'));
+  semantic.append(ai, copy, el('span', 'search-suggest-tag', 'AI'));
+  box.append(semantic);
+  const foot = el('div', 'search-suggest-foot');
+  foot.append(el('span', '', '↑↓ 选择'), el('span', '', 'Enter 打开'), el('span', '', 'Esc 关闭'));
+  box.append(foot);
+  box.hidden = false;
+  els.searchInput.setAttribute('aria-expanded', 'true');
+}
+
+function closeSearchSuggest() {
+  if (els.searchSuggest) {
+    els.searchSuggest.hidden = true;
+    els.searchSuggest.replaceChildren();
+  }
+  if (els.searchInput) els.searchInput.setAttribute('aria-expanded', 'false');
+  searchSuggestState = { open: false, query: '', rows: [], total: 0, active: -1 };
+}
+
+function setSearchSuggestActive(index) {
+  const count = searchSuggestState.rows.length;
+  if (index < 0 || index > count) return;
+  searchSuggestState.active = index;
+  if (!els.searchSuggest) return;
+  Array.from(els.searchSuggest.querySelectorAll('[data-suggest-index]')).forEach((row) => {
+    row.classList.toggle('is-active', Number(row.getAttribute('data-suggest-index')) === index);
+  });
+  const semantic = els.searchSuggest.querySelector('[data-suggest-semantic]');
+  if (semantic) semantic.classList.toggle('is-active', index === count);
+}
+
+function moveSearchSuggest(delta) {
+  const count = searchSuggestState.rows.length;
+  const total = count + 1;
+  let next = searchSuggestState.active;
+  if (next < 0) next = delta > 0 ? 0 : count;
+  else next = (next + delta + total) % total;
+  setSearchSuggestActive(next);
+}
+
+function triggerSemanticFromSuggest(query) {
+  const text = String(query || '').trim();
+  if (!text) return;
+  closeSearchSuggest();
+  clearTimeout(searchTimer);
+  els.searchInput.value = text;
+  state.query = text;
+  updateSearchAffordance();
+  runSemanticSearch(text);
+}
+
+function applyRuleSearch(value) {
+  const text = String(value || '').trim();
+  closeSearchSuggest();
+  clearTimeout(searchTimer);
+  els.searchInput.value = text;
+  state.query = text;
+  if (state.semantic.active || state.semantic.loading || state.semantic.error) resetSemanticState();
+  updateSearchAffordance();
+  renderAll({ resetScroll: true });
+}
+
+function chooseSearchEntry(entry, query) {
+  if (!entry) return;
+  applyRuleSearch(query);
+  openEntry(entry);
+}
+
+function activateSearchSuggestRow(index) {
+  if (index >= searchSuggestState.rows.length) {
+    triggerSemanticFromSuggest(searchSuggestState.query);
+    return;
+  }
+  const entry = searchSuggestState.rows[index];
+  if (entry) chooseSearchEntry(entry, searchSuggestState.query);
+  else applyRuleSearch(els.searchInput.value);
 }
 
 function resetSemanticState() {
+  if (semanticStreamController) {
+    try { semanticStreamController.abort(); } catch (err) { /* ignore */ }
+    semanticStreamController = null;
+  }
+  clearTimeout(semanticRenderTimer);
+  semanticRenderTimer = 0;
   state.semantic.active = false;
   state.semantic.loading = false;
   state.semantic.query = '';
   state.semantic.rows = [];
+  state.semantic.all.clear();
+  state.semantic.scanned = 0;
+  state.semantic.total = 0;
+  state.semantic.topScore = 0;
+  state.semantic.cutoff = 0;
   state.semantic.error = '';
   state.semantic.token += 1;
   updateSemanticBar();
+}
+
+function semanticThresholdPercent() {
+  return Math.round(clamp(Number(state.semantic.threshold) || 0.6, 0.25, 0.95) * 100);
+}
+
+function recomputeSemanticRows() {
+  const rows = Array.from(state.semantic.all.values());
+  let top = 0;
+  for (const row of rows) {
+    if (Number(row.score) > top) top = Number(row.score);
+  }
+  const cutoff = top > 0 ? Math.max(0.015, top * clamp(state.semantic.threshold, 0.25, 0.95)) : 0;
+  state.semantic.topScore = top;
+  state.semantic.cutoff = cutoff;
+  state.semantic.rows = rows
+    .filter((row) => Number(row.score) >= cutoff && aiRowVisible(row))
+    .sort((a, b) => Number(b.score) - Number(a.score))
+    .slice(0, 200);
+}
+
+function trimSemanticCandidates() {
+  const all = state.semantic.all;
+  if (all.size <= SEMANTIC_MAX_CANDIDATES) return;
+  const keep = Array.from(all.values())
+    .sort((a, b) => Number(b.score) - Number(a.score))
+    .slice(0, SEMANTIC_MAX_CANDIDATES);
+  all.clear();
+  keep.forEach((row) => all.set(String(row.id), row));
+}
+
+function scheduleSemanticRender() {
+  if (semanticRenderTimer) return;
+  semanticRenderTimer = setTimeout(() => {
+    semanticRenderTimer = 0;
+    if (state.semantic.active) renderAll({ resetScroll: false });
+  }, 120);
+}
+
+function consumeSemanticEvent(event, token) {
+  if (token !== state.semantic.token) return;
+  if (!event || typeof event !== 'object') return;
+  if (event.type === 'start') {
+    state.semantic.total = Number(event.total) || 0;
+    state.semantic.scanned = 0;
+    updateSemanticBar();
+    return;
+  }
+  if (event.type === 'batch') {
+    for (const row of event.items || []) {
+      if (row && row.id) state.semantic.all.set(String(row.id), row);
+    }
+    state.semantic.scanned = Number(event.scanned) || state.semantic.scanned;
+    state.semantic.total = Number(event.total) || state.semantic.total;
+    if (!state.semantic.active) {
+      state.semantic.active = true;
+      if (state.type === 'stack') state.type = 'all';
+    }
+    trimSemanticCandidates();
+    recomputeSemanticRows();
+    updateSemanticBar();
+    scheduleSemanticRender();
+    return;
+  }
+  if (event.type === 'done') {
+    state.semantic.loading = false;
+    state.semantic.active = true;
+    state.semantic.scanned = Number(event.scanned) || state.semantic.scanned;
+    state.semantic.total = Number(event.total) || state.semantic.total;
+    recomputeSemanticRows();
+    clearTimeout(semanticRenderTimer);
+    semanticRenderTimer = 0;
+    updateSemanticBar();
+    updateSearchAffordance();
+    renderAll({ resetScroll: false });
+    return;
+  }
+  if (event.type === 'error') throw new Error(event.error || '语义搜索失败');
 }
 
 function updateSemanticBar() {
@@ -712,21 +1082,32 @@ function updateSemanticBar() {
   els.semanticBar.classList.toggle('is-loading', !!semantic.loading);
   const icon = els.semanticBar.querySelector('.semantic-icon .icon');
   if (icon) icon.classList.toggle('spin', !!semantic.loading);
+  const count = semantic.rows.length;
+  const percent = semanticThresholdPercent();
   if (semantic.loading) {
-    els.semanticTitle.textContent = '正在按画面搜索「' + semantic.query + '」…';
-    els.semanticMeta.textContent = '正在理解这句话；第一次搜索需要先加载模型。';
+    els.semanticTitle.textContent = count ? '按画面找到 ' + count + ' 项…' : '正在按画面搜索「' + semantic.query + '」…';
+    els.semanticMeta.textContent = semantic.total
+      ? '已扫描 ' + semantic.scanned + ' / ' + semantic.total + ' 项' + (count ? ' · 结果边出现边调整顺序' : ' · 有命中就立刻显示')
+      : '正在加载模型；第一次搜索需要一点时间。';
   } else if (semantic.error) {
     els.semanticTitle.textContent = '语义搜索没有完成';
     els.semanticMeta.textContent = semantic.error;
+  } else if (count) {
+    els.semanticTitle.textContent = '按画面找到 ' + count + ' 项';
+    els.semanticMeta.textContent = '查询「' + semantic.query + '」· 门槛为最佳匹配的 ' + percent + '% · 按相似度排序';
   } else {
-    const count = semantic.rows.length;
-    els.semanticTitle.textContent = count ? '按画面找到 ' + count + ' 项' : '没有找到语义相近的画面';
-    els.semanticMeta.textContent = count
-      ? '查询「' + semantic.query + '」· 按相似度排序'
+    els.semanticTitle.textContent = '没有达到门槛的画面';
+    els.semanticMeta.textContent = semantic.total
+      ? '已扫描 ' + semantic.scanned + ' / ' + semantic.total + ' 项 · 当前门槛 ' + percent + '%，可以调低门槛或换一种描述。'
       : '换一种更具体的描述试试，例如颜色、场景或物体。';
   }
   els.semanticRetryBtn.hidden = !semantic.error;
   els.semanticClearBtn.textContent = semantic.active ? '返回普通浏览' : (semantic.loading ? '取消' : '关闭');
+  if (els.semanticThresholdWrap) {
+    els.semanticThresholdWrap.hidden = !(semantic.active || semantic.loading) || !semantic.total;
+  }
+  if (els.semanticThreshold) els.semanticThreshold.value = String(percent);
+  if (els.semanticThresholdValue) els.semanticThresholdValue.textContent = percent + '%';
 }
 
 function clearSemanticSearch(options = {}) {
@@ -753,46 +1134,94 @@ async function runSemanticSearch(query) {
     openAiDialog();
     return;
   }
+  if (semanticStreamController) {
+    try { semanticStreamController.abort(); } catch (err) { /* ignore */ }
+  }
+  const controller = new AbortController();
+  semanticStreamController = controller;
   const token = ++state.semantic.token;
   state.semantic.query = text;
   state.semantic.loading = true;
   state.semantic.active = false;
   state.semantic.error = '';
   state.semantic.rows = [];
+  state.semantic.all.clear();
+  state.semantic.scanned = 0;
+  state.semantic.total = 0;
+  state.semantic.topScore = 0;
+  state.semantic.cutoff = 0;
   updateSemanticBar();
   updateSearchAffordance();
   try {
-    const data = await api('/api/ai/search', { body: { query: text } });
+    const response = await fetch('/api/ai/search-stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: text, limit: 120 }),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      let message = '语义搜索失败';
+      try {
+        const data = await response.json();
+        if (data && data.error) message = data.error;
+      } catch (err) { /* ignore */ }
+      throw new Error(message);
+    }
+    if (!response.body) throw new Error('当前环境不支持流式结果');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index = buffer.indexOf('\n');
+      while (index >= 0) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        if (line) consumeSemanticEvent(JSON.parse(line), token);
+        index = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consumeSemanticEvent(JSON.parse(buffer.trim()), token);
     if (token !== state.semantic.token) return;
-    const rows = (data.items || []).filter(aiRowVisible);
-    state.semantic.loading = false;
-    state.semantic.active = true;
-    state.semantic.rows = rows;
-    if (state.type === 'stack') state.type = 'all';
-    updateSemanticBar();
-    updateSearchAffordance();
-    renderAll({ resetScroll: true });
+    if (state.semantic.loading) {
+      state.semantic.loading = false;
+      state.semantic.active = state.semantic.scanned > 0 || state.semantic.all.size > 0;
+      recomputeSemanticRows();
+      updateSemanticBar();
+      updateSearchAffordance();
+      renderAll({ resetScroll: false });
+    }
   } catch (err) {
     if (token !== state.semantic.token) return;
+    if (err.name === 'AbortError') return;
     const message = err.message || '语义搜索失败';
     state.semantic.loading = false;
-    state.semantic.active = false;
+    state.semantic.active = state.semantic.all.size > 0;
     state.semantic.error = message;
+    recomputeSemanticRows();
     updateSemanticBar();
     updateSearchAffordance();
     renderAll({ resetScroll: false });
     toast(message, { type: 'error' });
+  } finally {
+    if (semanticStreamController === controller) semanticStreamController = null;
   }
 }
 
-function buildEntries() {
+function buildEntries(options = {}) {
   const library = state.library;
-  if (!library) { state.entries = []; return; }
+  if (!library) {
+    if (!options.collectOnly) state.entries = [];
+    return [];
+  }
   const type = state.type;
-  const query = state.query.toLowerCase();
+  const query = String(options.query !== undefined ? options.query : state.query).toLowerCase();
   const showBlocked = !!state.settings.showBlocked;
   const likedOnly = type === 'favorite';
-  if (state.semantic.active) {
+  if (!options.ruleOnly && state.semantic.active) {
     const entries = [];
     const seen = new Set();
     for (const row of state.semantic.rows) {
@@ -809,15 +1238,16 @@ function buildEntries() {
         score: row.score
       });
     }
+    if (options.collectOnly) return entries;
     state.entries = entries;
-    return;
+    return entries;
   }
   const items = (library.items || []).filter((item) => {
     if (!showBlocked && state.blocks[item.id]) return false;
     if (likedOnly && !state.likes[item.id]) return false;
     if ((type === 'image' || type === 'video') && item.kind !== type) return false;
     if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) return false;
-    if (!matchesQuery(item, query)) return false;
+    if (!matchesQuery(item, query) && !matchesStackQuery(item, query)) return false;
     return true;
   });
 
@@ -863,7 +1293,9 @@ function buildEntries() {
   }
 
   sortEntries(entries);
+  if (options.collectOnly) return entries;
   state.entries = entries;
+  return entries;
 }
 
 function sortEntries(entries) {
@@ -919,10 +1351,13 @@ function updateEmpty() {
   els.welcome.hidden = true;
   if (!state.entries.length) {
     if (state.semantic.active) {
+      const percent = semanticThresholdPercent();
       const hint = state.semantic.rows.length
         ? '当前筛选条件下没有结果，换一个类型或标签试试。'
-        : '换一种更具体的描述试试，例如颜色、场景或物体。';
-      showEmpty('没有找到语义相近的画面', hint, { semantic: true });
+        : (state.semantic.all.size
+          ? '已扫描 ' + state.semantic.scanned + ' / ' + state.semantic.total + ' 项，当前门槛 ' + percent + '% 没有命中。调低门槛或换一种描述。'
+          : '换一种更具体的描述试试，例如颜色、场景或物体。');
+      showEmpty('没有达到门槛的画面', hint, { semantic: true });
       return;
     }
     const sources = state.sources || [];
@@ -967,7 +1402,10 @@ function updateStatus() {
   if (state.semantic.active) {
     const found = state.semantic.rows.length;
     const suffix = entries !== found ? ' / ' + found : '';
-    els.statText.textContent = entries + ' 个语义结果' + suffix + ' · 按相似度排序' + sourceInfo;
+    const progress = state.semantic.loading
+      ? ' · 扫描中 ' + state.semantic.scanned + ' / ' + state.semantic.total
+      : ' · 门槛 ' + semanticThresholdPercent() + '% · 按相似度排序';
+    els.statText.textContent = entries + ' 个语义结果' + suffix + progress + sourceInfo;
     return;
   }
   if (entries !== total || state.query) {

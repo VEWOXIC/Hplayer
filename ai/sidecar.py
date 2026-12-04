@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 
 
 def log_event(payload):
@@ -776,6 +776,60 @@ class Service:
         items.sort(key=lambda entry: entry["score"], reverse=True)
         return {"ok": True, "query": query, "items": items}
 
+    def search_stream(self, payload):
+        """Yield NDJSON-friendly events so the UI can paint hits as they arrive."""
+        embedder = self.ensure_embedder()
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            yield {"type": "error", "error": "请输入搜索词"}
+            return
+        limit = max(1, min(200, int(payload.get("limit") or 120)))
+        ids, mat, meta = self.store.all_vectors(self.model_key)
+        if not ids:
+            yield {"type": "error", "error": "还没有建立语义索引"}
+            return
+        vec = np.asarray(l2norm(embedder.texts([query])[0]), dtype=np.float32)
+        yield {"type": "start", "total": len(ids), "query": query}
+        # Long videos: pre-compute the best segment score for every media once.
+        best_segment = {}
+        try:
+            for media_id, idx, start, end, seg_vec in self.store.segment_vectors(self.model_key):
+                score = float(np.dot(seg_vec, vec))
+                if media_id not in best_segment or score > best_segment[media_id][0]:
+                    best_segment[media_id] = (score, start)
+        except Exception:
+            best_segment = {}
+        batch_size = max(32, min(256, int(payload.get("batchSize") or 192)))
+        per_batch = max(12, min(48, limit))
+        total = len(ids)
+        scanned = 0
+        for start in range(0, total, batch_size):
+            end = min(total, start + batch_size)
+            scores = np.asarray(mat[start:end] @ vec, dtype=np.float32)
+            local = []
+            for offset, score in enumerate(scores):
+                media_id = ids[start + offset]
+                value = float(score)
+                segment_start = None
+                hit = best_segment.get(media_id)
+                if hit and hit[0] > value + 0.01:
+                    value = float(hit[0])
+                    segment_start = round(float(hit[1]), 3)
+                local.append((value, media_id, segment_start))
+            local.sort(key=lambda entry: entry[0], reverse=True)
+            items = []
+            for value, media_id, segment_start in local[:per_batch]:
+                items.append({
+                    "id": media_id,
+                    "score": round(value, 5),
+                    "kind": meta.get(media_id, {}).get("kind", ""),
+                    "duration": meta.get(media_id, {}).get("duration", 0),
+                    "segmentStart": segment_start,
+                })
+            scanned = end
+            yield {"type": "batch", "scanned": scanned, "total": total, "items": items}
+        yield {"type": "done", "scanned": total, "total": total}
+
     def similar(self, payload):
         media_id = str(payload.get("id") or "")
         limit = max(1, min(200, int(payload.get("limit") or 40)))
@@ -929,6 +983,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "job": SERVICE.job.snapshot()})
             if path == "/score":
                 return self._json(200, SERVICE.tag_preview(body))
+            if path == "/search-stream":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    for event in SERVICE.search_stream(body):
+                        self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+                        self.wfile.flush()
+                except Exception as exc:
+                    try:
+                        payload = json.dumps({"type": "error", "error": str(exc)}, ensure_ascii=False)
+                        self.wfile.write((payload + "\n").encode("utf-8"))
+                        self.wfile.flush()
+                    except Exception:
+                        pass
+                return
             if path == "/search":
                 return self._json(200, SERVICE.search(body))
             if path == "/similar":
