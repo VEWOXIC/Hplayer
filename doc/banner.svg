@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="HPlayer local media player">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="HolyPlayer AI-native local media library">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b0d14"/><stop offset="0.55" stop-color="#08090c"/><stop offset="1" stop-color="#101426"/>
@@ -35,11 +35,11 @@
     <rect width="64" height="64" rx="18" fill="url(#accent)"/>
     <path d="M25 20l22 12-22 12z" fill="#fff"/>
   </g>
-  <text x="164" y="104" fill="#f4f6ff" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="25" font-weight="700" letter-spacing="4">HPLAYER</text>
-  <text x="164" y="128" fill="#8b93b5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" letter-spacing="4">LOCAL MEDIA · RANDOM PLAYER</text>
+  <text x="164" y="104" fill="#f4f6ff" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="25" font-weight="700" letter-spacing="4">HOLYPLAYER</text>
+  <text x="164" y="128" fill="#8b93b5" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" letter-spacing="4">AI-NATIVE LOCAL MEDIA</text>
   <text x="78" y="232" fill="#f4f6ff" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="46" font-weight="700">Your media,</text>
-  <text x="78" y="292" fill="#aab4ff" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="46" font-weight="700">reimagined.</text>
-  <text x="80" y="340" fill="#9aa3c4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="16">Cards · Stacks · Smart shuffle · Local AI · Nothing uploaded</text>
+  <text x="78" y="292" fill="#aab4ff" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="46" font-weight="700">understood.</text>
+  <text x="80" y="340" fill="#9aa3c4" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="16">Semantic search · AI tags · Stacks · Smart shuffle · Nothing uploaded</text>
   <g filter="url(#shadow)" transform="translate(760 96)">
     <rect x="-36" y="32" width="260" height="180" rx="18" fill="url(#cardC)" opacity="0.5"/>
     <rect x="-18" y="16" width="260" height="180" rx="18" fill="url(#cardB)" opacity="0.72"/>
@@ -55,7 +55,7 @@
   </g>
   <g transform="translate(78 366)" fill="#7f88a8" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" letter-spacing="2">
     <text>WINDOWS 10 / 11</text>
-    <text x="150">NO SETUP</text>
+    <text x="150">LOCAL AI</text>
     <text x="260">PRIVATE BY DEFAULT</text>
   </g>
 </svg>

@@ -13,14 +13,14 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: AssemblyTitle("HPlayer")]
-[assembly: AssemblyDescription("Local media browser and random player")]
-[assembly: AssemblyProduct("HPlayer")]
-[assembly: AssemblyVersion("0.11.0.0")]
-[assembly: AssemblyFileVersion("0.11.0.0")]
-[assembly: AssemblyInformationalVersion("0.11.0")]
+[assembly: AssemblyTitle("HolyPlayer")]
+[assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
+[assembly: AssemblyProduct("HolyPlayer")]
+[assembly: AssemblyVersion("0.12.0.0")]
+[assembly: AssemblyFileVersion("0.12.0.0")]
+[assembly: AssemblyInformationalVersion("0.12.0")]
 
-namespace HPlayer
+namespace HolyPlayer
 {
     internal static class Program
     {
@@ -39,10 +39,10 @@ namespace HPlayer
             catch { try { SetProcessDPIAware(); } catch { } }
 
             bool created;
-            _mutex = new Mutex(true, @"Local\HPlayer.Desktop.SingleInstance", out created);
+            _mutex = new Mutex(true, @"Local\HolyPlayer.Desktop.SingleInstance", out created);
             if (!created)
             {
-                MessageBox.Show("HPlayer 已经在运行。", "HPlayer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("HolyPlayer 已经在运行。", "HolyPlayer", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -60,7 +60,7 @@ namespace HPlayer
     {
         private static readonly object Gate = new object();
         public static readonly string Dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HPlayer", "logs");
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HolyPlayer", "logs");
 
         public static string PathFor(string name)
         {
@@ -100,7 +100,7 @@ namespace HPlayer
 
         public MainForm()
         {
-            Text = "HPlayer";
+            Text = "HolyPlayer";
             BackColor = Color.FromArgb(8, 9, 12);
             ForeColor = Color.FromArgb(235, 236, 242);
             MinimumSize = new Size(960, 620);
@@ -119,7 +119,7 @@ namespace HPlayer
             _splash = new Label
             {
                 Dock = DockStyle.Fill,
-                Text = "正在启动 HPlayer…",
+                Text = "正在启动 HolyPlayer…",
                 TextAlign = ContentAlignment.MiddleCenter,
                 ForeColor = Color.FromArgb(190, 194, 210),
                 BackColor = Color.FromArgb(8, 9, 12),
@@ -150,7 +150,7 @@ namespace HPlayer
 
                 var userData = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "HPlayer", "WebView2");
+                    "HolyPlayer", "WebView2");
                 Directory.CreateDirectory(userData);
 
                 var env = await CoreWebView2Environment.CreateAsync(null, userData, null);
@@ -181,7 +181,7 @@ namespace HPlayer
                 _web.CoreWebView2.ProcessFailed += (s2, e2) =>
                 {
                     HostLog.Write("WebView2 process failed: " + e2.ProcessFailedKind);
-                    ShowSplash("界面进程异常，请重新打开 HPlayer。");
+                    ShowSplash("界面进程异常，请重新打开 HolyPlayer。");
                 };
                 _web.CoreWebView2.NavigationCompleted += (s2, e2) =>
                 {
@@ -192,7 +192,7 @@ namespace HPlayer
                     }
                     else
                     {
-                        ShowSplash("页面加载失败，请重新打开 HPlayer。");
+                        ShowSplash("页面加载失败，请重新打开 HolyPlayer。");
                     }
                 };
 
@@ -201,7 +201,7 @@ namespace HPlayer
             catch (Exception ex)
             {
                 HostLog.Write("Startup failed: " + ex);
-                ShowSplash("HPlayer 启动失败：\r\n" + ex.Message + "\r\n\r\n日志：" + HostLog.Dir);
+                ShowSplash("HolyPlayer 启动失败：\r\n" + ex.Message + "\r\n\r\n日志：" + HostLog.Dir);
             }
         }
 
@@ -233,8 +233,8 @@ namespace HPlayer
             string nodePath = Path.Combine(_appDir, "runtime", "node.exe");
             if (!File.Exists(nodePath)) nodePath = Path.Combine(_appDir, "node.exe");
             string serverPath = Path.Combine(_appDir, "server.mjs");
-            if (!File.Exists(nodePath)) throw new FileNotFoundException("缺少 runtime\\node.exe，请重新解压完整的 HPlayer。");
-            if (!File.Exists(serverPath)) throw new FileNotFoundException("缺少 server.mjs，请重新解压完整的 HPlayer。");
+            if (!File.Exists(nodePath)) throw new FileNotFoundException("缺少 runtime\\node.exe，请重新解压完整的 HolyPlayer。");
+            if (!File.Exists(serverPath)) throw new FileNotFoundException("缺少 server.mjs，请重新解压完整的 HolyPlayer。");
 
             int port = FindFreePort();
             Directory.CreateDirectory(HostLog.Dir);
@@ -262,9 +262,9 @@ namespace HPlayer
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
-            psi.EnvironmentVariables["HPLAYER_PORT"] = port.ToString();
-            psi.EnvironmentVariables["HPLAYER_NO_OPEN"] = "1";
-            psi.EnvironmentVariables["HPLAYER_HOST_PIPE"] = "1";
+            psi.EnvironmentVariables["HOLYPLAYER_PORT"] = port.ToString();
+            psi.EnvironmentVariables["HOLYPLAYER_NO_OPEN"] = "1";
+            psi.EnvironmentVariables["HOLYPLAYER_HOST_PIPE"] = "1";
 
             var node = new Process { StartInfo = psi, EnableRaisingEvents = true };
             node.OutputDataReceived += (s, e) => AppendServerLog(e.Data);

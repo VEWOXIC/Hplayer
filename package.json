@@ -1,12 +1,12 @@
 {
-  "name": "hplayer",
-  "version": "0.11.0",
+  "name": "holyplayer",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=18"
   },
-  "description": "Lightweight local media browser and random player",
+  "description": "AI-native local media library with semantic search, AI tags and smart shuffle",
   "scripts": {
     "start": "node server.mjs",
     "dev": "node server.mjs --no-open",

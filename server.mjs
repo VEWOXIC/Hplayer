@@ -12,19 +12,19 @@ import { createAIService } from './ai.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(APP_ROOT, 'public');
-const DATA_DIR = process.env.HPLAYER_DATA_DIR
-  ? path.resolve(process.env.HPLAYER_DATA_DIR)
+const DATA_DIR = process.env.HOLYPLAYER_DATA_DIR
+  ? path.resolve(process.env.HOLYPLAYER_DATA_DIR)
   : path.join(APP_ROOT, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
-const THUMB_DIR = path.join(os.tmpdir(), 'hplayer-thumbs');
+const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
-const PORT = Number(process.env.HPLAYER_PORT || 43110);
-const NO_OPEN = process.argv.includes('--no-open') || process.env.HPLAYER_NO_OPEN === '1';
-const NO_IDLE = process.env.HPLAYER_NO_IDLE === '1';
-const HOST_PIPE = process.env.HPLAYER_HOST_PIPE === '1';
+const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
+const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
+const NO_IDLE = process.env.HOLYPLAYER_NO_IDLE === '1';
+const HOST_PIPE = process.env.HOLYPLAYER_HOST_PIPE === '1';
 const URL_BASE = 'http://127.0.0.1:' + PORT;
 const MAX_DEPTH = 24;
 const MAX_JSON_BODY = 2 * 1024 * 1024;
@@ -2144,7 +2144,7 @@ async function runSourceMerge(job) {
 }
 
 
-const IMPORT_ROOT_NAME = 'HPlayer 导入';
+const IMPORT_ROOT_NAME = 'HolyPlayer 导入';
 const pendingImports = new Map();
 let importJob = null;
 
@@ -2233,7 +2233,7 @@ function normalizeUploadGroups(input) {
 async function beginUploadJob(body) {
   if (importJob && importJob.status === 'running') throw new Error('已有导入任务正在进行，请稍候');
   const source = sourceById(body.sourceId) || state.sources.find((candidate) => candidate.enabled);
-  if (!source) throw new Error('请先在 HPlayer 里添加一个媒体源');
+  if (!source) throw new Error('请先在 HolyPlayer 里添加一个媒体源');
   const groups = normalizeUploadGroups(body.groups);
   const id = 'up_' + crypto.randomBytes(6).toString('hex');
   const dir = path.join(uploadRootDir(), id);
@@ -3540,7 +3540,7 @@ process.on('SIGTERM', () => shutdown(0));
 
 // The desktop host keeps a stdin pipe open. If the window closes (or the host
 // crashes), EOF on that pipe is the signal to save and exit cleanly. This
-// avoids leaving a hidden Node process behind after HPlayer.exe is gone.
+// avoids leaving a hidden Node process behind after HolyPlayer.exe is gone.
 if (HOST_PIPE) {
   let hostClosing = false;
   const onHostGone = () => {
@@ -3572,7 +3572,7 @@ await saveState();
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    console.log('HPlayer 已经在运行，正在打开已有窗口: ' + URL_BASE);
+    console.log('HolyPlayer 已经在运行，正在打开已有窗口: ' + URL_BASE);
     if (!NO_OPEN) openBrowser(URL_BASE);
     setTimeout(() => process.exit(0), 700);
     return;
@@ -3582,7 +3582,7 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log('HPlayer v' + VERSION + ' -> ' + URL_BASE);
+  console.log('HolyPlayer v' + VERSION + ' -> ' + URL_BASE);
   console.log('Media sources: ' + (state.sources.length ? state.sources.map((source) => source.path).join(' | ') : '(not selected)'));
   if (state.settings.watchFolder) setupWatchers();
   const needsScan = state.sources.length && (cacheStale || state.sources.some((source) => !sourceLibraries.has(source.id)));

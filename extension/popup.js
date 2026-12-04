@@ -66,19 +66,19 @@ function describe(tab) {
 
 async function loadServer() {
   const response = await chrome.runtime.sendMessage({ type: 'ping' });
-  if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'HPlayer 未运行');
+  if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'HolyPlayer 未运行');
   server = response;
   els.dot.className = 'status-dot on';
   const expected = chrome.runtime.getManifest().version;
   const suffix = response.version && response.version !== expected ? ' · 建议更新到 ' + expected : '';
-  els.serverText.textContent = '已连接 HPlayer v' + response.version + ' · ' + response.count + ' 项' + suffix;
+  els.serverText.textContent = '已连接 HolyPlayer v' + response.version + ' · ' + response.count + ' 项' + suffix;
   els.sourceSelect.replaceChildren();
   if (!response.sources.length) {
     const option = new Option('没有启用的媒体源', '');
     els.sourceSelect.append(option);
     els.sourceSelect.disabled = true;
     els.sendBtn.disabled = true;
-    setResult('请先在 HPlayer 里添加并启用一个媒体源。', true);
+    setResult('请先在 HolyPlayer 里添加并启用一个媒体源。', true);
     return;
   }
   els.sourceSelect.disabled = false;
@@ -117,15 +117,15 @@ async function init() {
     els.dot.className = 'status-dot err';
     els.serverText.textContent = '未连接';
     els.sendBtn.disabled = true;
-    setResult(err.message + '。先双击 HPlayer.exe，再回到这里。', true);
+    setResult(err.message + '。先双击 HolyPlayer.exe，再回到这里。', true);
     return;
   }
   if (!canSend()) {
     els.sendBtn.disabled = true;
-    if (pageInfo.type === 'twitter-other') setResult('这个 X 页面不是单条推文。打开推文详情页再发送，或复制媒体直链到 HPlayer。', true);
+    if (pageInfo.type === 'twitter-other') setResult('这个 X 页面不是单条推文。打开推文详情页再发送，或复制媒体直链到 HolyPlayer。', true);
     else if (pageInfo.type === 'twiclip-other') setResult('这个 Twiclip 页面还没有选中视频。打开某个视频的播放页后再发送。', true);
     else if (pageInfo.type === 'telegram-other') setResult('这个 Telegram 页面暂不支持。可用公开频道页 t.me/s/<频道>、帖子页，或在 web.telegram.org 里点「收集当前媒体」。', true);
-    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、Twiclip 视频、推文、Telegram 频道或媒体直链。也可以在 HPlayer 里按 U 粘贴链接。', true);
+    else if (pageInfo.type === 'other') setResult('这个页面不是 Gofile 目录、Twiclip 视频、推文、Telegram 频道或媒体直链。也可以在 HolyPlayer 里按 U 粘贴链接。', true);
   }
 }
 
@@ -156,7 +156,7 @@ els.sendBtn.addEventListener('click', async () => {
     if (!response || !response.ok) throw new Error(response && response.error ? response.error : '导入失败');
     const names = (response.groups || []).map((group) => group.title).filter(Boolean).slice(0, 2).join('、');
     setResult('已开始导入 ' + response.fileCount + ' 个文件到「' + response.source.name + '」' +
-      (names ? '：' + names : '') + '。下载和扫描在 HPlayer 后台继续。');
+      (names ? '：' + names : '') + '。下载和扫描在 HolyPlayer 后台继续。');
   } catch (err) {
     setResult(err.message || '导入失败', true);
   } finally {

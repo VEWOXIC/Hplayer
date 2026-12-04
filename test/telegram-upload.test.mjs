@@ -86,7 +86,7 @@ function fileGroup(title, files) {
   };
 }
 
-test('Telegram 分块上传 -> 写入 HPlayer 导入 -> 扫描并建立分组', { timeout: 120000 }, async (t) => {
+test('Telegram 分块上传 -> 写入 HolyPlayer 导入 -> 扫描并建立分组', { timeout: 120000 }, async (t) => {
   const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hplayer-tg-upload-'));
   const dataDir = path.join(baseDir, 'data');
   const sourceDir = path.join(baseDir, 'source');
@@ -98,10 +98,10 @@ test('Telegram 分块上传 -> 写入 HPlayer 导入 -> 扫描并建立分组', 
     cwd: root,
     env: {
       ...process.env,
-      HPLAYER_PORT: String(port),
-      HPLAYER_DATA_DIR: dataDir,
-      HPLAYER_NO_OPEN: '1',
-      HPLAYER_NO_IDLE: '1'
+      HOLYPLAYER_PORT: String(port),
+      HOLYPLAYER_DATA_DIR: dataDir,
+      HOLYPLAYER_NO_OPEN: '1',
+      HOLYPLAYER_NO_IDLE: '1'
     },
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe']
@@ -144,7 +144,7 @@ test('Telegram 分块上传 -> 写入 HPlayer 导入 -> 扫描并建立分组', 
   assert.equal(firstFinish.data.job.status, 'done');
   assert.equal(firstFinish.data.job.imported, 1);
 
-  const targetDir = path.join(sourceDir, 'HPlayer 导入', firstTitle);
+  const targetDir = path.join(sourceDir, 'HolyPlayer 导入', firstTitle);
   const saved = await fs.readFile(path.join(targetDir, 'telegram-demo-1.png'));
   assert.deepEqual(saved, PNG);
 
@@ -183,7 +183,7 @@ test('Telegram 分块上传 -> 写入 HPlayer 导入 -> 扫描并建立分组', 
   assert.equal(splitSecond.data.received, PNG.length);
   const splitFinish = await finish(base, splitId);
   assert.equal(splitFinish.status, 200, JSON.stringify(splitFinish.data));
-  const splitSaved = await fs.readFile(path.join(sourceDir, 'HPlayer 导入', splitTitle, 'telegram-demo-split.png'));
+  const splitSaved = await fs.readFile(path.join(sourceDir, 'HolyPlayer 导入', splitTitle, 'telegram-demo-split.png'));
   assert.deepEqual(splitSaved, PNG);
 
   const badOffsetId = await begin(base, fileGroup('测试位置', [{ name: 'telegram-demo-3.png', bytes: PNG }]));
@@ -192,7 +192,7 @@ test('Telegram 分块上传 -> 写入 HPlayer 导入 -> 扫描并建立分组', 
   assert.match(badOffset.data.error, /位置不连续/);
   const aborted = await postJson(base, '/api/import/upload/abort', { uploadId: badOffsetId });
   assert.equal(aborted.status, 200);
-  await assert.rejects(fs.access(path.join(sourceDir, 'HPlayer 导入', '测试位置', 'telegram-demo-3.png')));
+  await assert.rejects(fs.access(path.join(sourceDir, 'HolyPlayer 导入', '测试位置', 'telegram-demo-3.png')));
 
   const missingId = await begin(base, fileGroup('测试缺块', [
     { name: 'telegram-demo-4-1.png', bytes: PNG },

@@ -1363,7 +1363,7 @@ function updateEmpty() {
     const sources = state.sources || [];
     const enabled = sources.filter((source) => source.enabled);
     if (!sources.length) {
-      showEmpty('还没有媒体源', '先添加一个文件夹，HPlayer 会递归扫描里面的图片和视频。');
+      showEmpty('还没有媒体源', '先添加一个文件夹，HolyPlayer 会递归扫描里面的图片和视频。');
     } else if (!enabled.length) {
       showEmpty('所有媒体源都已停用', '点右上角的媒体源按钮，勾选要加入媒体库的源。文件不会被移动或删除。');
     } else if (state.library.items && state.library.items.length) {
@@ -2093,7 +2093,7 @@ async function installAi() {
     await api('/api/ai/install', { body: {} });
     state.aiInstalling = true;
     els.aiInstallLog.hidden = false;
-    els.aiInstallLog.textContent = '正在启动安装，请保持 HPlayer 打开…';
+    els.aiInstallLog.textContent = '正在启动安装，请保持 HolyPlayer 打开…';
     applyAiStatusUi();
     pollAiInstall();
   } catch (err) {
@@ -4125,7 +4125,7 @@ async function openExternal(item) {
 async function openInEdge() {
   try {
     await api('/api/open-browser', { body: { browser: 'edge' } });
-    toast('已用 Microsoft Edge 打开 HPlayer');
+    toast('已用 Microsoft Edge 打开 HolyPlayer');
   } catch (err) {
     toast(err.message || '无法启动 Microsoft Edge', { type: 'error', duration: 5000 });
   }

@@ -1,4 +1,4 @@
-// HPlayer 浏览器插件页面脚本：Gofile / X / Twiclip / Telegram
+// HolyPlayer 浏览器插件页面脚本：Gofile / X / Twiclip / Telegram
 (() => {
   if (document.getElementById('hplayer-grab-root')) return;
 
@@ -40,7 +40,7 @@
     '</style>',
     '<div class="wrap">',
     '  <div class="panel"></div>',
-    '  <button class="btn" type="button"><span class="dot"></span><span class="label">发送到 HPlayer</span></button>',
+    '  <button class="btn" type="button"><span class="dot"></span><span class="label">发送到 HolyPlayer</span></button>',
     '</div>'
   ].join('');
 
@@ -60,16 +60,16 @@
 
   function setBusy(busy, text) {
     btn.disabled = busy;
-    label.textContent = text || (busy ? '处理中…' : '发送到 HPlayer');
+    label.textContent = text || (busy ? '处理中…' : '发送到 HolyPlayer');
   }
 
   function detectLabel() {
     if (isTelegramWeb) return '收集当前媒体';
     if (isTme) return '导入 Telegram 媒体';
-    if (isGofile) return '发送到 HPlayer';
+    if (isGofile) return '发送到 HolyPlayer';
     if (isTwiclip) return '收集 Twiclip 视频';
     if (isTwitter) return '收集推文媒体';
-    return '发送到 HPlayer';
+    return '发送到 HolyPlayer';
   }
 
   label.textContent = detectLabel();
@@ -116,7 +116,7 @@
       });
       if (!response || !response.ok) throw new Error(response && response.error ? response.error : '导入失败');
       const names = (response.groups || []).map((group) => group.title).filter(Boolean).slice(0, 3).join('、');
-      show('已发送到 HPlayer\n' + response.fileCount + ' 个文件' + (names ? '\n' + names : '') + '\n下载和扫描在 HPlayer 后台继续。');
+      show('已发送到 HolyPlayer\n' + response.fileCount + ' 个文件' + (names ? '\n' + names : '') + '\n下载和扫描在 HolyPlayer 后台继续。');
       setTimeout(hide, 9000);
     } catch (err) {
       show(err.message || '导入失败', true);
@@ -300,7 +300,7 @@
       const port = connectUpload();
       try {
         const begin = await port.request({ cmd: 'begin', groups: metaGroups, stack: stack !== false }, 20000);
-        if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'HPlayer 没有开始上传任务');
+        if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'HolyPlayer 没有开始上传任务');
         const uploadId = begin.uploadId;
         show('正在读取 ' + total + ' 个媒体…');
         const files = [];
@@ -317,7 +317,7 @@
         const finish = await port.request({ cmd: 'finish', uploadId }, 180000);
         if (!finish || !finish.ok) throw new Error((finish && finish.error) || '保存媒体失败');
         const job = finish.job || {};
-        show('已导入 ' + (job.imported || total) + ' 个媒体到 HPlayer\n下载与扫描在后台继续，按 U 打开「从链接导入」可查看进度。');
+        show('已导入 ' + (job.imported || total) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续，按 U 打开「从链接导入」可查看进度。');
         setTimeout(hide, 9000);
       } finally {
         port.close();

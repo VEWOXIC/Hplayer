@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HPlayer</title>
+  <title>HolyPlayer</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0d12'/%3E%3Cpath d='M25 20l20 12-20 12z' fill='%237c9cff'/%3E%3C/svg%3E">
 </head>
@@ -54,7 +54,7 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark"><svg class="icon"><use href="#i-play"></use></svg></div>
-        <div class="brand-text"><strong>HPlayer</strong><span>local media</span></div>
+        <div class="brand-text"><strong>HolyPlayer</strong><span>AI media library</span></div>
       </div>
       <button id="folderBtn" class="folder-pill" title="管理媒体源">
         <svg class="icon"><use href="#i-folder"></use></svg>
@@ -153,9 +153,9 @@
         <div class="welcome-orbit"></div>
         <div class="welcome-card">
           <div class="welcome-icon"><svg class="icon"><use href="#i-stack"></use></svg></div>
-          <p class="eyebrow">YOUR LOCAL MEDIA, REIMAGINED</p>
-          <h1>把一堆照片和视频<br>变成一台随机播放器</h1>
-          <p class="welcome-desc">选择一个或多个文件夹作为媒体源，HPlayer 会自动扫描图片和视频，识别同一套媒体，并按你的偏好随机播放。所有内容只留在本机。</p>
+          <p class="eyebrow">AI-NATIVE LOCAL MEDIA</p>
+          <h1>把一堆散落的照片和视频<br>变成一座懂你的媒体库</h1>
+          <p class="welcome-desc">选择一个或多个文件夹作为媒体源。HolyPlayer 先按字段识别自动归组，再用本地 AI 理解画面：语义搜索、自动打标、聚类地图，以及按喜好和聚类随机播放。所有内容只留在本机。</p>
           <div class="welcome-actions">
             <button id="welcomePickBtn" class="btn btn-primary btn-lg"><svg class="icon"><use href="#i-folder"></use></svg>选择媒体文件夹</button>
             <button id="welcomePathBtn" class="btn btn-ghost btn-lg">手动输入路径</button>
@@ -163,6 +163,7 @@
           <div class="welcome-features">
             <span><svg class="icon"><use href="#i-video"></use></svg>悬停预览</span>
             <span><svg class="icon"><use href="#i-stack"></use></svg>自动分组</span>
+            <span><svg class="icon"><use href="#i-sparkles"></use></svg>AI 语义</span>
             <span><svg class="icon"><use href="#i-shuffle"></use></svg>偏好随机</span>
             <span><svg class="icon"><use href="#i-heart"></use></svg>喜欢与屏蔽</span>
           </div>
@@ -193,7 +194,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.11.0</span>
+        <span id="versionLabel" class="version">v0.12.0</span>
       </div>
     </footer>
   </div>
@@ -223,7 +224,7 @@
         <div><p class="eyebrow">MEDIA SOURCE</p><h2>添加媒体源</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">HPlayer 会递归扫描这个文件夹下的图片和视频。可以添加多个源，并在「媒体源」里随时启用、停用或合并。扫描不会修改文件；合并源时会按提示移动文件。</p>
+      <p class="modal-desc">HolyPlayer 会递归扫描这个文件夹下的图片和视频。可以添加多个源，并在「媒体源」里随时启用、停用或合并。扫描不会修改文件；合并源时会按提示移动文件。</p>
       <div class="path-row">
         <input id="folderPathInput" class="input" type="text" placeholder="例如 G:\Media\2024" spellcheck="false">
         <button id="browseFolderBtn" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-folder"></use></svg>浏览…</button>
@@ -241,7 +242,7 @@
         <div><p class="eyebrow">IMPORT</p><h2>从链接导入</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页、Telegram 公开频道（t.me/s/频道名）或帖子，或图片、视频直链。HPlayer 会下载到所选媒体源，同一目录、相册或同一条消息里的多个文件默认归拢为一个分组。已登录的 Telegram 私有聊天请在 web.telegram.org 用浏览器插件「收集当前媒体」。</p>
+      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页、Telegram 公开频道（t.me/s/频道名）或帖子，或图片、视频直链。HolyPlayer 会下载到所选媒体源，同一目录、相册或同一条消息里的多个文件默认归拢为一个分组。已登录的 Telegram 私有聊天请在 web.telegram.org 用浏览器插件「收集当前媒体」。</p>
       <textarea id="importUrlInput" class="input import-links" rows="5" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://t.me/s/telegram&#10;https://t.me/telegram/452&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
       <div class="import-options">
         <label class="import-field"><span>目标媒体源</span><select id="importSourceSelect" class="select"></select></label>
@@ -249,7 +250,7 @@
       </div>
       <div class="import-actions">
         <button id="importResolveBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-search"></use></svg>解析链接</button>
-        <span class="hint">下载会写入该源的「HPlayer 导入」子文件夹；Telegram 私有频道需用插件</span>
+        <span class="hint">下载会写入该源的「HolyPlayer 导入」子文件夹；Telegram 私有频道需用插件</span>
       </div>
       <div id="importPreview" class="import-preview" hidden></div>
       <div id="importProgress" class="import-progress" hidden>
@@ -300,7 +301,7 @@
         <div><p class="eyebrow">TAGS</p><h2>标签</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">标签会同时用于手动整理和弱标签传播。给至少两张相似图片打同一个标签，再运行一次「分析并生成弱标签」，HPlayer 会把相近的画面自动标成虚线弱标签。</p>
+      <p class="modal-desc">标签会同时用于手动整理和弱标签传播。给至少两张相似图片打同一个标签，再运行一次「分析并生成弱标签」，HolyPlayer 会把相近的画面自动标成虚线弱标签。</p>
       <div class="tag-create-row">
         <input id="newTagName" class="input" type="text" maxlength="24" placeholder="新标签名称，例如：夜景、猫、旅行" spellcheck="false">
         <div id="tagColorRow" class="tag-color-row"></div>
@@ -332,7 +333,7 @@
         <div><p class="eyebrow">BROWSER EXTENSION</p><h2>安装浏览器插件</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">插件可以让你在 Gofile、X/Twitter 或 Twiclip 页面一键把媒体发送到 HPlayer。Chrome 和 Edge 都不允许网页静默安装本地插件，这里会帮你打开扩展页和插件文件夹，只需最后手动确认一次。</p>
+      <p class="modal-desc">插件可以让你在 Gofile、X/Twitter 或 Twiclip 页面一键把媒体发送到 HolyPlayer。Chrome 和 Edge 都不允许网页静默安装本地插件，这里会帮你打开扩展页和插件文件夹，只需最后手动确认一次。</p>
       <ol class="extension-steps">
         <li><strong>打开扩展管理页</strong><span>下面按钮会按你选择的浏览器打开，并同时打开插件文件夹。</span></li>
         <li><strong>开启「开发者模式」</strong><span>在扩展页右上角打开开发者模式开关。</span></li>
@@ -343,7 +344,7 @@
         <button id="installEdgeExtBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-external"></use></svg>用 Edge 打开扩展页</button>
         <button id="installChromeExtBtn" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-external"></use></svg>用 Chrome 打开</button>
       </div>
-      <p class="hint">安装后插件会自动寻找 43110–43119 端口上的 HPlayer。也可以继续在 HPlayer 里按 U 粘贴链接。</p>
+      <p class="hint">安装后插件会自动寻找 43110–43119 端口上的 HolyPlayer。也可以继续在 HolyPlayer 里按 U 粘贴链接。</p>
       <div class="modal-foot"><span class="hint">只需要安装一次</span><button class="btn btn-primary" value="close">完成</button></div>
     </form>
   </dialog>
@@ -514,7 +515,7 @@
         </section>
         <section class="setting-section danger-section">
           <h3>数据</h3>
-          <p class="hint">只操作 HPlayer 的索引和标记，不会删除任何媒体文件。</p>
+          <p class="hint">只操作 HolyPlayer 的索引和标记，不会删除任何媒体文件。</p>
           <button id="resetGroupsBtn" type="button" class="btn btn-ghost btn-sm">重置所有分组</button>
           <button id="resetStateBtn" type="button" class="btn btn-ghost btn-sm">清空喜欢与屏蔽</button>
           <button id="resetStatsBtn" type="button" class="btn btn-ghost btn-sm">清空观看统计</button>

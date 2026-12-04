@@ -1,4 +1,4 @@
-/* HPlayer 媒体归拢 - MV3 service worker */
+/* HolyPlayer 媒体归拢 - MV3 service worker */
 const PORTS = [43110, 43111, 43112, 43113, 43114, 43115, 43116, 43117, 43118, 43119];
 const SERVER_CACHE_MS = 8000;
 let cachedServer = null;
@@ -50,7 +50,7 @@ async function findServer(force = false) {
     } catch (err) { /* offline */ }
   }
   cachedServer = null;
-  throw new Error('没有找到正在运行的 HPlayer，请先打开 HPlayer.exe');
+  throw new Error('没有找到正在运行的 HolyPlayer，请先打开 HolyPlayer.exe');
 }
 
 async function getSources(base) {
@@ -100,7 +100,7 @@ async function runImport(message) {
   const server = await findServer();
   const sources = await getSources(server.base);
   const enabled = sources.filter((source) => source.enabled);
-  if (!enabled.length) throw new Error('HPlayer 里还没有启用的媒体源');
+  if (!enabled.length) throw new Error('HolyPlayer 里还没有启用的媒体源');
   const wanted = message.sourceId || (await chrome.storage.local.get(['importSourceId'])).importSourceId;
   const source = enabled.find((item) => item.id === wanted) || enabled[0];
   let token = message.gofileToken || '';
@@ -138,7 +138,7 @@ async function pickSource() {
   const server = await findServer();
   const sources = await getSources(server.base);
   const enabled = sources.filter((source) => source.enabled);
-  if (!enabled.length) throw new Error('HPlayer 里还没有启用的媒体源');
+  if (!enabled.length) throw new Error('HolyPlayer 里还没有启用的媒体源');
   const stored = await chrome.storage.local.get(['importSourceId']);
   const source = enabled.find((item) => item.id === stored.importSourceId) || enabled[0];
   return { server, source };
