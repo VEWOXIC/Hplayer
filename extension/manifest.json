@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HPlayer 媒体归拢",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "把 Gofile 目录、X / Twitter、Twiclip 媒体或图片视频直链发送到本机 HPlayer。",
   "permissions": [
     "activeTab",

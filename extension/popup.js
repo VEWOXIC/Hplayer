@@ -52,7 +52,8 @@ async function loadServer() {
   if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'HPlayer 未运行');
   server = response;
   els.dot.className = 'status-dot on';
-  const suffix = response.version && response.version !== '0.9.1' ? ' · 建议更新到 0.9.1' : '';
+  const expected = chrome.runtime.getManifest().version;
+  const suffix = response.version && response.version !== expected ? ' · 建议更新到 ' + expected : '';
   els.serverText.textContent = '已连接 HPlayer v' + response.version + ' · ' + response.count + ' 项' + suffix;
   els.sourceSelect.replaceChildren();
   if (!response.sources.length) {

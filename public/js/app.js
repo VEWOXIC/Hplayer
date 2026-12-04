@@ -25,6 +25,12 @@ const DEFAULT_SETTINGS = {
     strength: 0.55,
     likedOnly: false,
     stackMode: 'group'
+  },
+  ai: {
+    enabled: false,
+    model: 'siglip2-so400m-patch14-224',
+    indexImages: true,
+    indexVideos: true
   }
 };
 
@@ -81,7 +87,20 @@ const state = {
   importPollBusy: false,
   importNotified: false,
   metaQueue: new Map(),
-  metaTimer: 0
+  metaTimer: 0,
+  aiStatus: null,
+  aiInstalling: false,
+  aiInstallTimer: 0,
+  aiJob: null,
+  aiPollTimer: 0,
+  aiTagContext: null,
+  aiTagPreview: null,
+  aiTagToken: 0,
+  aiTagTimer: 0,
+  aiSearchItems: [],
+  aiSearchQuery: '',
+  aiMapData: null,
+  aiMapSelected: null
 };
 
 const els = {};
@@ -118,7 +137,8 @@ const player = new Player({
   onOpenEdge: () => openInEdge(),
   onTagToggle: (item, tag, value) => toggleTagForItems([item], tag, value),
   onTags: () => player.renderTags(),
-  onManageTags: () => { player.closePanels(); openTagsDialog(); }
+  onManageTags: () => { player.closePanels(); openTagsDialog(); },
+  onSimilar: (item) => findSimilar(item)
 });
 
 function deepMerge(base, patch) {
@@ -169,7 +189,14 @@ function cacheEls() {
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
-    'extensionInstallBtn'
+    'extensionInstallBtn',
+    'aiBtn', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
+    'aiInstallLog', 'aiIndexCount', 'aiIndexBtn', 'aiReindexBtn', 'aiCancelIndexBtn', 'aiProgress', 'aiBarFill',
+    'aiProgressText', 'aiSearchInput', 'aiSearchBtn', 'aiSearchResults', 'aiMapBtn',
+    'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
+    'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
+    'aiMapDialog', 'aiMapCanvas', 'aiMapMeta', 'aiClusterList', 'aiMapRandomBtn', 'aiMapHint',
+    'playerSimilarBtn', 'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
 }
 
@@ -213,6 +240,23 @@ function bindUi() {
   els.settingsBtn.addEventListener('click', () => openSettings());
   els.showBlockedBtn.addEventListener('click', () => setSetting('showBlocked', !state.settings.showBlocked));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
+  els.aiBtn.addEventListener('click', () => openAiDialog());
+  els.aiEnableBtn.addEventListener('click', () => toggleAiEnabled(true));
+  els.aiInstallBtn.addEventListener('click', () => installAi());
+  els.aiIndexBtn.addEventListener('click', () => startAiIndex(false));
+  els.aiReindexBtn.addEventListener('click', () => startAiIndex(true));
+  els.aiCancelIndexBtn.addEventListener('click', () => cancelAiIndex());
+  els.aiSearchBtn.addEventListener('click', () => runAiSearch());
+  els.aiSearchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); runAiSearch(); }
+  });
+  els.aiMapBtn.addEventListener('click', () => openAiMap());
+  els.aiTagThreshold.addEventListener('input', () => scheduleAiTagPreview());
+  els.aiTagApplyBtn.addEventListener('click', () => applyAiTag());
+  els.aiMapCanvas.addEventListener('click', (event) => handleAiMapClick(event));
+  els.aiMapRandomBtn.addEventListener('click', () => playAiMapCluster());
+  els.settingAiEnabled.addEventListener('change', () => toggleAiEnabled(els.settingAiEnabled.checked));
+  els.aiManageBtn.addEventListener('click', () => { if (els.settingsDialog.open) els.settingsDialog.close(); openAiDialog(); });
   els.tagFilter.addEventListener('change', () => {
     state.tagFilter = els.tagFilter.value;
     renderAll({ resetScroll: true });
@@ -234,6 +278,8 @@ function bindUi() {
   els.tagList.addEventListener('click', (event) => {
     const rename = event.target.closest('[data-tag-rename]');
     if (rename) { renameTag(rename.getAttribute('data-tag-rename')); return; }
+    const ai = event.target.closest('[data-tag-ai]');
+    if (ai) { openAiTagDialog(ai.getAttribute('data-tag-ai')); return; }
     const remove = event.target.closest('[data-tag-delete]');
     if (remove) deleteTag(remove.getAttribute('data-tag-delete'));
   });
@@ -370,6 +416,7 @@ function handleGlobalKey(event) {
   if (key === 'o' || key === 'O') { event.preventDefault(); openSourcesDialog(); return; }
   if (key === 'u' || key === 'U') { event.preventDefault(); openImportDialog(); return; }
   if (key === 't' || key === 'T') { event.preventDefault(); openTagsDialog(); return; }
+  if (key === 'a' || key === 'A') { event.preventDefault(); openAiDialog(); return; }
   if (key === 's' || key === 'S') { event.preventDefault(); openSettings(); return; }
   if (key === 'b' || key === 'B') { event.preventDefault(); setSetting('showBlocked', !state.settings.showBlocked); return; }
   if (key === 'Escape') {
@@ -377,7 +424,7 @@ function handleGlobalKey(event) {
     return;
   }
   if (key === '?') {
-    toast('快捷键：/ 搜索 · R 随机 · T 标签 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
+    toast('快捷键：/ 搜索 · R 随机 · T 标签 · A AI 语义 · O 媒体源 · B 显示屏蔽 · S 设置', { duration: 5000 });
   }
 }
 
@@ -411,6 +458,7 @@ async function init() {
   state.ready = true;
   syncSettingsUi();
   updateWatchStatus();
+  if (state.settings.ai && state.settings.ai.enabled) refreshAiStatus({ quiet: true });
 }
 
 function applyServerState(serverState) {
@@ -426,6 +474,7 @@ function applyServerState(serverState) {
   state.itemTags = serverState.itemTags && typeof serverState.itemTags === 'object' ? serverState.itemTags : {};
   state.settings = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), serverState.settings || {});
   state.settings.random = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.random)), (serverState.settings && serverState.settings.random) || {});
+  state.settings.ai = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.ai)), (serverState.settings && serverState.settings.ai) || {});
   state.lastPlayedId = serverState.lastPlayedId || state.lastPlayedId;
   state.watchActive = !!serverState.watchActive;
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
@@ -452,6 +501,8 @@ function syncSettingsUi() {
   els.settingTheme.value = s.theme || 'dark';
   els.settingWatchFolder.checked = !!s.watchFolder;
   els.settingShowBlocked.checked = !!s.showBlocked;
+  if (els.settingAiEnabled) els.settingAiEnabled.checked = !!(s.ai && s.ai.enabled);
+  applyAiStatusUi();
   els.showBlockedBtn.classList.toggle('active', !!s.showBlocked);
   els.showBlockedBtn.title = s.showBlocked ? '隐藏屏蔽媒体' : '显示屏蔽媒体';
   els.grid.dataset.size = s.gridSize || 'medium';
@@ -1028,13 +1079,17 @@ function renderTagList() {
     row.append(el('span', 'tag-row-name', tag.name));
     row.append(el('span', 'tag-row-count', manual + (weak ? ' + ' + weak + ' 弱' : '') + ' 项'));
     const actions = el('div', 'tag-row-actions');
+    const ai = el('button', 'tag-mini', 'AI 筛选');
+    ai.type = 'button';
+    ai.dataset.tagAi = tag.id;
+    ai.title = '用文本描述和手动样本找出相似画面';
     const rename = el('button', 'tag-mini', '改名');
     rename.type = 'button';
     rename.dataset.tagRename = tag.id;
     const remove = el('button', 'tag-mini danger', '删除');
     remove.type = 'button';
     remove.dataset.tagDelete = tag.id;
-    actions.append(rename, remove);
+    actions.append(ai, rename, remove);
     row.append(actions);
     els.tagList.append(row);
   }
@@ -1236,6 +1291,650 @@ async function analyzeTagFeatures() {
     toast(err.message || '无法生成弱标签', { type: 'error' });
   }
   updateTagFeatureCount();
+}
+
+
+const AI_CLUSTER_COLORS = ['#7c9cff', '#6ee7b7', '#f0b45a', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15', '#34d399', '#fb923c'];
+
+function aiEnabled() {
+  return !!(state.settings && state.settings.ai && state.settings.ai.enabled);
+}
+
+function aiInstalled() {
+  return !!(state.aiStatus && state.aiStatus.installed);
+}
+
+function aiEligibleCount() {
+  if (!state.library || !state.library.items) return 0;
+  const ai = state.settings.ai || {};
+  return state.library.items.filter((item) => (item.kind === 'image' ? ai.indexImages !== false : ai.indexVideos !== false)).length;
+}
+
+function aiJobRunning() {
+  return !!(state.aiJob && state.aiJob.status === 'running');
+}
+
+function applyAiStatusUi() {
+  if (!els.aiStatusTitle) return;
+  const status = state.aiStatus;
+  const enabled = aiEnabled();
+  const installed = !!(status && status.installed);
+  const running = !!(status && status.running);
+  const installRunning = !!(state.aiInstalling || (status && status.installRunning));
+  const job = state.aiJob || (status && status.job) || null;
+  const jobRunning = !!(job && job.status === 'running');
+  const counts = (status && status.health && status.health.indexed) || (status && status.indexed) || null;
+  const eligible = aiEligibleCount();
+
+  els.settingAiEnabled.checked = enabled;
+  if (els.settingAiStatus) {
+    els.settingAiStatus.textContent = !enabled
+      ? '按需安装，图片和视频不会离开本机。'
+      : !installed
+        ? '已开启，还需要下载 AI 运行环境和模型。'
+        : running
+          ? 'AI 已就绪 · ' + String((status && status.health && status.health.device) || status.device || 'cuda').toUpperCase()
+          : '已安装，建立索引或搜索时会自动启动。';
+  }
+
+  els.aiStatusDot.classList.toggle('on', !!(enabled && installed && running));
+  els.aiStatusDot.classList.toggle('warn', !!(enabled && (!installed || installRunning)));
+  if (!enabled) {
+    els.aiStatusTitle.textContent = 'AI 模块未开启';
+    els.aiStatusText.textContent = '按需安装，不会影响普通浏览和播放。';
+  } else if (!installed) {
+    els.aiStatusTitle.textContent = '还需要安装 AI 运行环境';
+    els.aiStatusText.textContent = '缺少：' + ((status && status.missing && status.missing.join('、')) || 'AI 包') + '。安装约 4 GB，全部保存在本机。';
+  } else if (jobRunning) {
+    els.aiStatusTitle.textContent = job.phase === 'loading' ? '正在启动模型…' : '正在建立语义索引';
+    els.aiStatusText.textContent = job.current ? '正在处理：' + job.current : (job.done + ' / ' + job.total + ' 项');
+  } else if (running) {
+    els.aiStatusTitle.textContent = 'AI 模块已就绪';
+    els.aiStatusText.textContent = '模型：' + ((status && status.health && status.health.model) || status.model || 'SigLIP2') + ' · 全部在本机运行';
+  } else {
+    els.aiStatusTitle.textContent = 'AI 已安装，尚未启动';
+    els.aiStatusText.textContent = '建立索引或搜索时会自动加载模型。';
+  }
+
+  els.aiEnableBtn.hidden = enabled;
+  els.aiEnableBtn.textContent = '开启';
+  els.aiInstallBtn.hidden = !(enabled && !installed);
+  els.aiInstallBtn.disabled = installRunning;
+  els.aiInstallBtn.textContent = installRunning ? '安装中…' : '下载并安装';
+  if (els.aiInstallLog) {
+    const log = (status && status.installLog) || '';
+    if (installRunning || log) {
+      els.aiInstallLog.hidden = false;
+      els.aiInstallLog.textContent = log || '正在启动安装…';
+      els.aiInstallLog.scrollTop = els.aiInstallLog.scrollHeight;
+    } else if (!state.aiInstalling) {
+      els.aiInstallLog.hidden = true;
+    }
+  }
+
+  let indexText = '未建立索引';
+  if (counts && counts.indexed) {
+    indexText = '已索引 ' + counts.indexed + ' 项（图片 ' + (counts.images || 0) + ' · 视频 ' + (counts.videos || 0) + '）';
+  } else if (eligible) {
+    indexText = '可索引 ' + eligible + ' 项';
+  }
+  if (jobRunning) indexText = '索引中 · ' + (job.done || 0) + ' / ' + (job.total || 0);
+  els.aiIndexCount.textContent = indexText;
+
+  els.aiIndexBtn.disabled = !enabled || !installed || jobRunning;
+  els.aiReindexBtn.disabled = !enabled || !installed || jobRunning;
+  els.aiCancelIndexBtn.hidden = !jobRunning;
+  els.aiSearchBtn.disabled = !enabled || !installed;
+  els.aiMapBtn.disabled = !enabled || !installed;
+  if (els.playerSimilarBtn) els.playerSimilarBtn.hidden = !(enabled && installed);
+
+  if (jobRunning) {
+    els.aiProgress.hidden = false;
+    const percent = job.total ? (job.done / job.total) * 100 : 4;
+    els.aiBarFill.style.width = clamp(percent, 0, 100) + '%';
+    const bits = [];
+    if (job.phase === 'loading') bits.push('正在加载模型…');
+    else bits.push('正在分析 ' + (job.done || 0) + ' / ' + (job.total || 0));
+    if (job.skipped) bits.push('跳过 ' + job.skipped);
+    if (job.failed) bits.push('失败 ' + job.failed);
+    if (job.speed) bits.push(job.speed.toFixed(1) + ' 项/秒');
+    if (job.current) bits.push(job.current);
+    els.aiProgressText.textContent = bits.join(' · ');
+  } else if (job && job.status === 'error') {
+    els.aiProgress.hidden = true;
+    els.aiProgressText.textContent = '索引失败：' + (job.error || '未知错误');
+  } else if (job && job.status === 'done') {
+    els.aiProgress.hidden = false;
+    els.aiBarFill.style.width = '100%';
+    els.aiProgressText.textContent = '索引完成：处理 ' + job.done + ' 项，跳过 ' + job.skipped + ' 项' + (job.failed ? '，失败 ' + job.failed + ' 项' : '');
+  } else if (job && job.status === 'cancelled') {
+    els.aiProgress.hidden = false;
+    els.aiBarFill.style.width = clamp(job.total ? (job.done / job.total) * 100 : 0, 0, 100) + '%';
+    els.aiProgressText.textContent = '已停止：已处理 ' + job.done + ' / ' + job.total + ' 项';
+  } else if (!state.aiInstalling) {
+    els.aiProgress.hidden = true;
+  }
+}
+
+async function refreshAiStatus(options = {}) {
+  try {
+    const data = await api('/api/ai/status');
+    state.aiStatus = data;
+    if (state.settings.ai) state.settings.ai.enabled = !!data.enabled;
+    if (!state.aiJob && data.job) state.aiJob = data.job;
+    if (data.installRunning && !state.aiInstallTimer) pollAiInstall();
+    applyAiStatusUi();
+    if (!options.quiet) updateStatus();
+    return data;
+  } catch (err) {
+    if (!options.quiet) toast(err.message || '无法读取 AI 状态', { type: 'error' });
+    state.aiStatus = null;
+    applyAiStatusUi();
+    return null;
+  }
+}
+
+async function toggleAiEnabled(value) {
+  const enabled = !!value;
+  state.settings.ai.enabled = enabled;
+  applyAiStatusUi();
+  try {
+    const data = await api('/api/ai/settings', { body: { enabled } });
+    if (data.settings) state.settings.ai = deepMerge(state.settings.ai, data.settings);
+    if (data.status && !data.status.error) state.aiStatus = data.status;
+    applyAiStatusUi();
+    if (!enabled) {
+      clearTimeout(state.aiPollTimer);
+      state.aiPollTimer = 0;
+      state.aiJob = null;
+      toast('已关闭 AI 语义模块');
+    } else {
+      toast('已开启 AI 语义模块');
+      if (!aiInstalled()) {
+        els.aiDialog.showModal();
+        refreshAiStatus({ quiet: true });
+      }
+    }
+  } catch (err) {
+    state.settings.ai.enabled = !enabled;
+    els.settingAiEnabled.checked = !enabled;
+    applyAiStatusUi();
+    toast(err.message || '无法保存 AI 设置', { type: 'error' });
+  }
+}
+
+async function installAi() {
+  if (state.aiInstalling) return;
+  try {
+    await api('/api/ai/install', { body: {} });
+    state.aiInstalling = true;
+    els.aiInstallLog.hidden = false;
+    els.aiInstallLog.textContent = '正在启动安装，请保持 HPlayer 打开…';
+    applyAiStatusUi();
+    pollAiInstall();
+  } catch (err) {
+    toast(err.message || '无法启动安装', { type: 'error' });
+  }
+}
+
+async function pollAiInstall() {
+  clearTimeout(state.aiInstallTimer);
+  try {
+    const data = await api('/api/ai/install');
+    state.aiInstalling = !!data.installRunning;
+    if (els.aiInstallLog) {
+      els.aiInstallLog.hidden = !(data.installRunning || data.installLog);
+      els.aiInstallLog.textContent = data.installLog || '正在安装…';
+      els.aiInstallLog.scrollTop = els.aiInstallLog.scrollHeight;
+    }
+    if (data.installRunning) {
+      state.aiInstallTimer = setTimeout(pollAiInstall, 2500);
+      return;
+    }
+    state.aiInstallTimer = 0;
+    state.aiInstalling = false;
+    await refreshAiStatus({ quiet: true });
+    if (data.installed) toast('AI 包安装完成');
+    else toast('安装进程已结束，但组件仍不完整，请查看安装日志', { type: 'error', duration: 6000 });
+  } catch (err) {
+    state.aiInstallTimer = setTimeout(pollAiInstall, 3500);
+  }
+}
+
+async function startAiIndex(force) {
+  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
+  if (aiJobRunning()) return;
+  clearTimeout(state.aiPollTimer);
+  state.aiJob = { status: 'running', phase: 'loading', total: 0, done: 0, skipped: 0, failed: 0, current: '正在加载模型…' };
+  applyAiStatusUi();
+  try {
+    const data = await api('/api/ai/index', { body: { force: !!force } });
+    state.aiJob = (data.result && data.result.job) || (data.status && data.status.job) || state.aiJob;
+    applyAiStatusUi();
+    pollAiJob();
+  } catch (err) {
+    state.aiJob = { status: 'error', error: err.message || '无法建立索引', total: 0, done: 0 };
+    applyAiStatusUi();
+    toast(err.message || '无法建立索引', { type: 'error' });
+  }
+}
+
+async function pollAiJob() {
+  clearTimeout(state.aiPollTimer);
+  if (!state.aiJob) return;
+  try {
+    const data = await api('/api/ai/job');
+    if (data.job) state.aiJob = data.job;
+    applyAiStatusUi();
+    if (state.aiJob && state.aiJob.status === 'running') {
+      state.aiPollTimer = setTimeout(pollAiJob, 1200);
+      return;
+    }
+    clearTimeout(state.aiPollTimer);
+    state.aiPollTimer = 0;
+    if (state.aiJob && state.aiJob.status === 'done') {
+      toast('语义索引完成：' + state.aiJob.done + ' 项');
+      refreshAiStatus({ quiet: true });
+    } else if (state.aiJob && state.aiJob.status === 'error') {
+      toast('索引失败：' + (state.aiJob.error || '未知错误'), { type: 'error', duration: 6000 });
+    }
+  } catch (err) {
+    if (state.aiJob && state.aiJob.status === 'running') {
+      state.aiPollTimer = setTimeout(pollAiJob, 2000);
+    }
+  }
+}
+
+async function cancelAiIndex() {
+  try {
+    await api('/api/ai/cancel', { body: {} });
+    if (state.aiJob) state.aiJob = { ...state.aiJob, cancelled: true };
+    toast('正在停止索引…');
+  } catch (err) {
+    toast(err.message || '无法停止索引', { type: 'error' });
+  }
+}
+
+function openAiDialog() {
+  if (!els.aiDialog) return;
+  if (!els.aiDialog.open) els.aiDialog.showModal();
+  refreshAiStatus({ quiet: true });
+  if (state.aiJob && state.aiJob.status === 'running') pollAiJob();
+}
+
+function aiResultMeta(item, row) {
+  const bits = [];
+  if (item.kind === 'video') bits.push('视频 · ' + (formatDuration(item.duration) || '未知时长'));
+  else bits.push('图片');
+  if (row && row.segmentStart !== undefined && row.segmentStart !== null) bits.push('片段 ' + formatDuration(row.segmentStart));
+  return bits.join(' · ');
+}
+
+function aiRowVisible(row) {
+  const item = row && state.itemMap.get(row.id);
+  return !!item && (state.settings.showBlocked || !state.blocks[item.id]);
+}
+
+function renderAiResults(container, rows, options = {}) {
+  if (!container) return;
+  container.replaceChildren();
+  if (options.title) container.append(el('p', 'hint ai-result-title', options.title));
+  const entries = (rows || []).map((row) => ({ row, item: state.itemMap.get(row.id) })).filter((entry) => entry.item && (state.settings.showBlocked || !state.blocks[entry.item.id]));
+  if (!entries.length) {
+    container.append(el('p', 'hint', options.empty || '没有找到匹配的媒体'));
+    return;
+  }
+  const ids = entries.map((entry) => entry.item.id);
+  entries.forEach((entry, position) => {
+    const { row, item } = entry;
+    const belowThreshold = options.threshold !== undefined && typeof row.score === 'number' && row.score < options.threshold;
+    const button = el('button', 'ai-result' + (belowThreshold ? ' is-below' : ''));
+    button.type = 'button';
+    button.dataset.aiId = item.id;
+    const image = el('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    const main = el('div', 'ai-result-main');
+    main.append(el('strong', 'ai-result-name', baseName(item.path)));
+    main.append(el('span', 'ai-result-meta', aiResultMeta(item, row)));
+    const score = el('span', 'ai-result-score', row && typeof row.score === 'number' ? row.score.toFixed(2) : '');
+    button.append(image, main, score);
+    button.addEventListener('click', () => {
+      const dialog = button.closest('dialog');
+      if (dialog && dialog.open) dialog.close();
+      player.open(ids.map((id) => state.itemMap.get(id)).filter(Boolean), position, { source: options.source || 'AI 结果' });
+    });
+    getThumb(item).then((url) => {
+      if (url && button.isConnected) image.src = url;
+      else if (item.kind === 'image') image.src = mediaUrl(item);
+    }).catch(() => { if (item.kind === 'image') image.src = mediaUrl(item); });
+    container.append(button);
+  });
+}
+
+async function runAiSearch() {
+  const query = els.aiSearchInput.value.trim();
+  if (!query) { els.aiSearchInput.focus(); return; }
+  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
+  state.aiSearchQuery = query;
+  els.aiSearchResults.replaceChildren(el('p', 'hint', '正在理解这句话并搜索画面…'));
+  try {
+    const data = await api('/api/ai/search', { body: { query } });
+    state.aiSearchItems = (data.items || []).filter(aiRowVisible);
+    renderAiResults(els.aiSearchResults, state.aiSearchItems, {
+      source: 'AI 搜索 · ' + query,
+      title: '按画面相似度排序 · ' + state.aiSearchItems.length + ' 项'
+    });
+  } catch (err) {
+    const message = err.message || '搜索失败';
+    els.aiSearchResults.replaceChildren(el('p', 'hint', message));
+    toast(message, { type: 'error' });
+  }
+}
+
+async function findSimilar(item) {
+  if (!item) return;
+  if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
+  openAiDialog();
+  els.aiSearchInput.value = baseName(item.path).replace(/\.[^.]+$/, '');
+  els.aiSearchResults.replaceChildren(el('p', 'hint', '正在查找相似画面…'));
+  try {
+    const data = await api('/api/ai/similar', { body: { id: item.id, limit: 60 } });
+    state.aiSearchItems = (data.items || []).filter(aiRowVisible);
+    renderAiResults(els.aiSearchResults, state.aiSearchItems, {
+      source: '相似画面 · ' + baseName(item.path),
+      title: '与「' + baseName(item.path) + '」相似'
+    });
+    els.aiSearchResults.scrollIntoView({ block: 'nearest' });
+  } catch (err) {
+    const message = err.message || '无法查找相似画面';
+    els.aiSearchResults.replaceChildren(el('p', 'hint', message));
+    toast(message, { type: 'error' });
+  }
+}
+
+function openAiTagDialog(tagId) {
+  const tag = state.tags.find((candidate) => candidate.id === tagId);
+  if (!tag) return;
+  if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
+  if (els.tagsDialog.open) els.tagsDialog.close();
+  state.aiTagContext = tag;
+  state.aiTagPreview = null;
+  els.aiTagTitle.textContent = 'AI 筛选：' + tag.name;
+  els.aiTagStats.textContent = '正在计算整库相似度…';
+  els.aiTagAbove.textContent = '';
+  els.aiTagPreviewList.replaceChildren();
+  els.aiTagApplyBtn.disabled = true;
+  if (!els.aiTagDialog.open) els.aiTagDialog.showModal();
+  loadAiTagPreview(null);
+}
+
+async function loadAiTagPreview(threshold) {
+  const tag = state.aiTagContext;
+  if (!tag) return;
+  const token = ++state.aiTagToken;
+  els.aiTagStats.textContent = threshold === null ? '正在计算整库相似度…' : '正在重新计算阈值…';
+  try {
+    const body = { tagId: tag.id };
+    if (threshold !== null && threshold !== undefined) body.threshold = threshold;
+    const data = await api('/api/ai/tag/preview', { body });
+    if (token !== state.aiTagToken) return;
+    state.aiTagPreview = data.preview;
+    renderAiTagPreview(data.preview, data.manualCount || 0);
+  } catch (err) {
+    if (token !== state.aiTagToken) return;
+    els.aiTagStats.textContent = err.message || '无法计算标签';
+    els.aiTagAbove.textContent = '';
+    els.aiTagPreviewList.replaceChildren();
+    els.aiTagApplyBtn.disabled = true;
+  }
+}
+
+function renderAiTagPreview(preview, manualCount) {
+  if (!preview) return;
+  const total = Number(preview.total) || 0;
+  const above = Number(preview.above) || 0;
+  const threshold = Number(preview.threshold) || 0;
+  els.aiTagStats.textContent = total
+    ? '已索引 ' + total + ' 项 · 手动样本 ' + (preview.manualCount || manualCount) + ' 个 · ' + (preview.visualCount ? '视觉原型 + 文本' : '文本描述') + (preview.median !== undefined ? ' · 中位数 ' + Number(preview.median).toFixed(3) : '')
+    : '还没有已索引的媒体';
+  const edges = preview.histogram && preview.histogram.edges ? preview.histogram.edges : [-1, 1];
+  const low = Number(edges[0]);
+  const high = Number(edges[edges.length - 1]);
+  els.aiTagThreshold.min = String(Math.min(low, high - 0.01));
+  els.aiTagThreshold.max = String(Math.max(low + 0.01, high));
+  els.aiTagThreshold.value = String(clamp(threshold, Number(els.aiTagThreshold.min), Number(els.aiTagThreshold.max)));
+  els.aiTagThresholdValue.textContent = threshold.toFixed(3);
+  els.aiTagAbove.textContent = above + ' / ' + total + ' 项达到当前阈值';
+  drawAiTagHistogram(preview);
+  const rows = Array.isArray(preview.top) ? preview.top : [];
+  renderAiResults(els.aiTagPreviewList, rows, {
+    source: 'AI 标签 · ' + (state.aiTagContext ? state.aiTagContext.name : ''),
+    empty: '当前阈值下还没有候选画面',
+    threshold
+  });
+  els.aiTagApplyBtn.disabled = above <= 0;
+}
+
+function drawAiTagHistogram(preview) {
+  const canvas = els.aiTagHist;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  ctx.fillRect(0, 0, width, height);
+  const hist = preview && preview.histogram;
+  if (!hist || !Array.isArray(hist.counts) || !hist.counts.length) return;
+  const counts = hist.counts;
+  const max = Math.max(1, ...counts);
+  const threshold = Number(preview.threshold) || 0;
+  const edges = hist.edges || [];
+  const low = Number(edges[0]) || -1;
+  const high = Number(edges[edges.length - 1]) || 1;
+  const pad = 12;
+  const barWidth = (width - pad * 2) / counts.length;
+  for (let index = 0; index < counts.length; index += 1) {
+    const value = counts[index];
+    const barHeight = (value / max) * (height - 34);
+    const x = pad + index * barWidth;
+    const center = edges.length > index ? (Number(edges[index]) + Number(edges[index + 1])) / 2 : low;
+    ctx.fillStyle = center >= threshold ? 'rgba(124,156,255,0.9)' : 'rgba(255,255,255,0.18)';
+    ctx.fillRect(x + 1, height - 22 - barHeight, Math.max(1, barWidth - 2), barHeight);
+  }
+  const tx = pad + ((threshold - low) / Math.max(0.0001, high - low)) * (width - pad * 2);
+  ctx.strokeStyle = '#f0b45a';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(tx, 8);
+  ctx.lineTo(tx, height - 18);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillText(low.toFixed(2), pad, height - 5);
+  ctx.fillText(high.toFixed(2), width - pad - 34, height - 5);
+  ctx.fillStyle = '#f0b45a';
+  ctx.fillText('阈值 ' + threshold.toFixed(2), clamp(tx - 30, 4, width - 90), 16);
+}
+
+function scheduleAiTagPreview() {
+  clearTimeout(state.aiTagTimer);
+  els.aiTagThresholdValue.textContent = Number(els.aiTagThreshold.value).toFixed(3);
+  state.aiTagTimer = setTimeout(() => loadAiTagPreview(Number(els.aiTagThreshold.value)), 320);
+}
+
+async function applyAiTag() {
+  const tag = state.aiTagContext;
+  if (!tag) return;
+  els.aiTagApplyBtn.disabled = true;
+  try {
+    const data = await api('/api/ai/tag/apply', {
+      body: { tagId: tag.id, threshold: Number(els.aiTagThreshold.value) }
+    });
+    applyTagsPayload({ tags: data.tags, itemTags: data.itemTags });
+    toast('已应用 ' + data.applied + ' 个弱标签，移除 ' + data.removed + ' 个旧弱标签');
+    els.aiTagDialog.close();
+  } catch (err) {
+    toast(err.message || '无法应用标签', { type: 'error' });
+  } finally {
+    els.aiTagApplyBtn.disabled = false;
+  }
+}
+
+async function openAiMap() {
+  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
+  if (!els.aiMapDialog.open) els.aiMapDialog.showModal();
+  state.aiMapData = null;
+  state.aiMapSelected = null;
+  els.aiMapMeta.textContent = '正在计算…';
+  els.aiMapHint.textContent = '正在把语义向量降到二维，首次生成可能需要几十秒';
+  els.aiClusterList.replaceChildren();
+  els.aiMapRandomBtn.disabled = true;
+  drawAiMapEmpty('正在生成语义地图…');
+  try {
+    const data = await api('/api/ai/map', { body: {} });
+    renderAiMap(data);
+  } catch (err) {
+    els.aiMapMeta.textContent = '生成失败';
+    els.aiMapHint.textContent = err.message || '无法生成语义地图';
+    drawAiMapEmpty(err.message || '无法生成语义地图');
+  }
+}
+
+function renderAiMap(data) {
+  const points = (data.points || []).filter((point) => state.itemMap.has(point.id) && (state.settings.showBlocked || !state.blocks[point.id]));
+  state.aiMapData = { ...data, points };
+  state.aiMapSelected = null;
+  const counts = new Map();
+  for (const point of points) counts.set(point.cluster, (counts.get(point.cluster) || 0) + 1);
+  const clusters = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count }));
+  state.aiMapData.clusters = clusters;
+  const namedClusters = clusters.filter((cluster) => cluster.id >= 0).length;
+  els.aiMapMeta.textContent = points.length
+    ? (String(data.method || 'umap').toUpperCase() + ' · ' + points.length + ' 项 · ' + (namedClusters ? namedClusters + ' 簇' : '未形成簇'))
+    : '没有可展示的点';
+  els.aiMapMeta.title = data.clusterMethod === 'kmeans' ? '未形成密度簇，使用 KMeans 辅助分组' : '使用 HDBSCAN 密度聚类';
+  els.aiMapHint.textContent = points.length ? '点击任意点查看媒体；选中右侧簇后可以随机播放这一簇。' : '还没有已索引的媒体';
+  renderAiClusterList();
+  drawAiMap();
+  els.aiMapRandomBtn.disabled = !points.length;
+}
+
+function renderAiClusterList() {
+  els.aiClusterList.replaceChildren();
+  const data = state.aiMapData;
+  if (!data) return;
+  const all = el('button', 'ai-cluster' + (state.aiMapSelected === null ? ' active' : ''));
+  all.type = 'button';
+  all.append(el('span', 'ai-cluster-name', '全部'));
+  all.append(el('span', 'ai-cluster-count', String(data.points.length)));
+  all.addEventListener('click', () => { state.aiMapSelected = null; renderAiClusterList(); drawAiMap(); });
+  els.aiClusterList.append(all);
+  (data.clusters || []).forEach((cluster, index) => {
+    const button = el('button', 'ai-cluster' + (state.aiMapSelected === cluster.id ? ' active' : ''));
+    button.type = 'button';
+    button.style.setProperty('--cluster-color', AI_CLUSTER_COLORS[index % AI_CLUSTER_COLORS.length]);
+    button.append(el('span', 'ai-cluster-name', cluster.id >= 0 ? '簇 ' + (index + 1) : '未聚类'));
+    button.append(el('span', 'ai-cluster-count', cluster.count + ' 项'));
+    button.addEventListener('click', () => { state.aiMapSelected = cluster.id; renderAiClusterList(); drawAiMap(); });
+    els.aiClusterList.append(button);
+  });
+}
+
+function drawAiMapEmpty(message) {
+  const canvas = els.aiMapCanvas;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0b0e15';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '15px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(message, canvas.width / 2, canvas.height / 2);
+  ctx.textAlign = 'left';
+}
+
+function drawAiMap() {
+  const canvas = els.aiMapCanvas;
+  if (!canvas) return;
+  const data = state.aiMapData;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#0b0e15';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!data || !data.points.length) { drawAiMapEmpty('还没有语义地图'); return; }
+  const pad = 28;
+  const width = canvas.width - pad * 2;
+  const height = canvas.height - pad * 2;
+  const clusterOrder = (data.clusters || []).map((cluster) => cluster.id);
+  for (const point of data.points) {
+    const index = Math.max(0, clusterOrder.indexOf(point.cluster));
+    const color = AI_CLUSTER_COLORS[index % AI_CLUSTER_COLORS.length];
+    const selected = state.aiMapSelected === null || state.aiMapSelected === point.cluster;
+    const px = pad + point.x * width;
+    const py = pad + point.y * height;
+    ctx.globalAlpha = selected ? 0.18 : 0.04;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px, py, selected ? 10 : 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = selected ? 0.95 : 0.12;
+    ctx.beginPath();
+    ctx.arc(px, py, selected ? 4.4 : 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function handleAiMapClick(event) {
+  const data = state.aiMapData;
+  if (!data || !data.points.length) return;
+  const canvas = els.aiMapCanvas;
+  const rect = canvas.getBoundingClientRect();
+  const x = ((event.clientX - rect.left) / rect.width) * canvas.width;
+  const y = ((event.clientY - rect.top) / rect.height) * canvas.height;
+  const pad = 28;
+  const width = canvas.width - pad * 2;
+  const height = canvas.height - pad * 2;
+  let best = null;
+  let bestDistance = 13;
+  for (const point of data.points) {
+    if (state.aiMapSelected !== null && point.cluster !== state.aiMapSelected) continue;
+    const dx = pad + point.x * width - x;
+    const dy = pad + point.y * height - y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < bestDistance) { best = point; bestDistance = distance; }
+  }
+  if (!best) return;
+  const ids = data.points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
+  const index = Math.max(0, ids.findIndex((item) => item.id === best.id));
+  els.aiMapDialog.close();
+  player.open(ids, index, { source: '语义地图' });
+}
+
+function playAiMapCluster() {
+  const data = state.aiMapData;
+  if (!data) return;
+  const pool = data.points
+    .filter((point) => state.aiMapSelected === null || point.cluster === state.aiMapSelected)
+    .map((point) => state.itemMap.get(point.id))
+    .filter(Boolean);
+  if (!pool.length) { toast('这个簇里没有可播放的媒体', { type: 'error' }); return; }
+  for (let index = pool.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [pool[index], pool[swap]] = [pool[swap], pool[index]];
+  }
+  const label = state.aiMapSelected === null ? '全部' : (state.aiMapSelected < 0 ? '未聚类' : '簇');
+  els.aiMapDialog.close();
+  player.open(pool, 0, { source: '语义地图 · ' + label });
 }
 
 async function clearWeakTags() {

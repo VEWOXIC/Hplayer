@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setupProxy, resolveImportUrls, sanitizeResolvedGroups, downloadToFile, safeFilename, uniquePath, isSafeRemoteUrl } from './importers.mjs';
+import { createAIService } from './ai.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(APP_ROOT, 'public');
@@ -16,7 +17,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'hplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HPLAYER_NO_OPEN === '1';
@@ -89,7 +90,13 @@ const DEFAULT_SETTINGS = {
   theme: 'dark',
   watchFolder: true,
   showBlocked: false,
-  random: { ...DEFAULT_RANDOM }
+  random: { ...DEFAULT_RANDOM },
+  ai: {
+    enabled: false,
+    model: 'siglip2-so400m-patch14-224',
+    indexImages: true,
+    indexVideos: true
+  }
 };
 
 function sourceIdFor(p) {
@@ -210,6 +217,13 @@ let activeRequests = 0;
 let lastActivity = Date.now();
 let stateSaveChain = Promise.resolve();
 
+const ai = createAIService({
+  appRoot: APP_ROOT,
+  dataDir: DATA_DIR,
+  getState: () => state,
+  getLibrary: () => currentLibrary
+});
+
 function shortHash(value) {
   return crypto.createHash('sha1').update(String(value)).digest('hex').slice(0, 16);
 }
@@ -329,6 +343,11 @@ function normalizeState(raw) {
   const merged = deepMerge(base, raw || {});
   merged.settings = deepMerge({ ...DEFAULT_SETTINGS, random: { ...DEFAULT_RANDOM } }, merged.settings || {});
   merged.settings.random = deepMerge({ ...DEFAULT_RANDOM }, merged.settings.random || {});
+  merged.settings.ai = deepMerge({ ...DEFAULT_SETTINGS.ai }, merged.settings.ai || {});
+  merged.settings.ai.enabled = !!merged.settings.ai.enabled;
+  merged.settings.ai.indexImages = merged.settings.ai.indexImages !== false;
+  merged.settings.ai.indexVideos = merged.settings.ai.indexVideos !== false;
+  if (typeof merged.settings.ai.model !== 'string' || !merged.settings.ai.model.trim()) merged.settings.ai.model = DEFAULT_SETTINGS.ai.model;
   merged.likes = merged.likes && typeof merged.likes === 'object' ? merged.likes : {};
   merged.blocks = merged.blocks && typeof merged.blocks === 'object' ? merged.blocks : {};
   merged.sources = normalizeSources(merged);
@@ -1367,6 +1386,45 @@ async function pickFolder() {
       else reject(new Error(stderr.trim() || '文件夹选择失败'));
     });
   });
+}
+
+function aiIndexItems() {
+  if (!currentLibrary) return [];
+  const settings = state.settings.ai || {};
+  return currentLibrary.items
+    .filter((item) => (item.kind === 'image' ? settings.indexImages !== false : settings.indexVideos !== false))
+    .map((item) => ({
+      id: item.id,
+      path: item.path,
+      kind: item.kind,
+      mtime: Number(item.mtime) || 0,
+      size: Number(item.size) || 0,
+      width: Number(item.width) || 0,
+      height: Number(item.height) || 0,
+      duration: Number(item.duration) || 0
+    }));
+}
+
+async function aiStatusPayload() {
+  const status = await ai.status();
+  if (status.running) {
+    try { status.job = (await ai.job()).job; } catch (err) { status.job = null; }
+  }
+  return status;
+}
+
+function aiTagContext(tagId) {
+  const tag = state.tags.find((item) => item.id === tagId);
+  if (!tag) return null;
+  const manualIds = [];
+  // There is no explicit "not this tag" signal yet. Media that carries another
+  // manual tag is still potentially positive for this tag (multi-label), so it
+  // must not be treated as a negative sample.
+  const negativeIds = [];
+  for (const [mediaId, map] of Object.entries(state.itemTags || {})) {
+    if (map && map[tagId] === 'manual') manualIds.push(mediaId);
+  }
+  return { tag, manualIds, negativeIds };
 }
 
 function publicState() {
@@ -2664,6 +2722,148 @@ async function handleApi(req, res, pathname, url) {
     if (currentLibrary) rebuildLibrary();
     return sendJson(res, 200, { state: publicState(), library: currentLibrary });
   }
+  if (pathname === '/api/ai/status' && method === 'GET') {
+    try { return sendJson(res, 200, await aiStatusPayload()); }
+    catch (err) { return sendJson(res, 500, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/settings' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const before = state.settings.ai.enabled;
+    if (body.enabled !== undefined) state.settings.ai.enabled = !!body.enabled;
+    if (body.indexImages !== undefined) state.settings.ai.indexImages = !!body.indexImages;
+    if (body.indexVideos !== undefined) state.settings.ai.indexVideos = !!body.indexVideos;
+    if (typeof body.model === 'string' && body.model.trim()) state.settings.ai.model = body.model.trim().slice(0, 120);
+    await saveState();
+    if (before && !state.settings.ai.enabled) await ai.stop();
+    try { return sendJson(res, 200, { settings: state.settings.ai, status: await aiStatusPayload() }); }
+    catch (err) { return sendJson(res, 200, { settings: state.settings.ai, status: { error: err.message } }); }
+  }
+  if (pathname === '/api/ai/start' && method === 'POST') {
+    try { await ai.start(); return sendJson(res, 200, { ok: true, status: await aiStatusPayload() }); }
+    catch (err) { return sendJson(res, 400, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/stop' && method === 'POST') {
+    await ai.stop();
+    try { return sendJson(res, 200, { ok: true, status: await aiStatusPayload() }); }
+    catch (err) { return sendJson(res, 200, { ok: true }); }
+  }
+  if (pathname === '/api/ai/index' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    const items = aiIndexItems();
+    if (!items.length) return sendJson(res, 400, { error: '媒体库里还没有可索引的图片或视频' });
+    try {
+      const result = await ai.index(items, !!body.force);
+      return sendJson(res, 200, { ok: true, result, status: await aiStatusPayload() });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+  if (pathname === '/api/ai/job' && method === 'GET') {
+    try { return sendJson(res, 200, await ai.job()); }
+    catch (err) { return sendJson(res, 500, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/cancel' && method === 'POST') {
+    try { return sendJson(res, 200, await ai.cancel()); }
+    catch (err) { return sendJson(res, 500, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/tag/preview' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const ctx = aiTagContext(String(body.tagId || ''));
+    if (!ctx) return sendJson(res, 404, { error: '标签不存在' });
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const result = await ai.scoreTag({
+        name: ctx.tag.name,
+        manualIds: ctx.manualIds,
+        negativeIds: ctx.negativeIds,
+        threshold: body.threshold
+      });
+      if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法计算标签' });
+      return sendJson(res, 200, { tag: ctx.tag, manualCount: ctx.manualIds.length, preview: result });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+  if (pathname === '/api/ai/tag/apply' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const ctx = aiTagContext(String(body.tagId || ''));
+    if (!ctx) return sendJson(res, 404, { error: '标签不存在' });
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const preview = await ai.scoreTag({
+        name: ctx.tag.name,
+        manualIds: ctx.manualIds,
+        negativeIds: ctx.negativeIds,
+        threshold: body.threshold
+      });
+      if (preview && preview.ok === false) return sendJson(res, 400, { error: preview.error || '无法计算标签' });
+      const above = new Set((preview.aboveIds || []).filter((id) => itemById.has(id)));
+      let applied = 0;
+      let removed = 0;
+      for (const id of above) {
+        if (!state.itemTags[id]) state.itemTags[id] = {};
+        if (state.itemTags[id][ctx.tag.id] !== 'manual') {
+          state.itemTags[id][ctx.tag.id] = 'weak';
+          applied += 1;
+        }
+      }
+      for (const [id, map] of Object.entries(state.itemTags || {})) {
+        if (map && map[ctx.tag.id] === 'weak' && !above.has(id)) {
+          delete map[ctx.tag.id];
+          removed += 1;
+          if (!Object.keys(map).length) delete state.itemTags[id];
+        }
+      }
+      await saveState();
+      return sendJson(res, 200, {
+        tag: ctx.tag,
+        applied,
+        removed,
+        threshold: preview.threshold,
+        above: preview.above,
+        tags: state.tags,
+        itemTags: state.itemTags
+      });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+  if (pathname === '/api/ai/search' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const result = await ai.search({ query: String(body.query || ''), limit: body.limit });
+      if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '搜索失败' });
+      return sendJson(res, 200, result);
+    } catch (err) { return sendJson(res, 400, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/similar' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const result = await ai.similar({ id: String(body.id || ''), limit: body.limit });
+      if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法查找相似媒体' });
+      return sendJson(res, 200, result);
+    } catch (err) { return sendJson(res, 400, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/map' && method === 'POST') {
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const result = await ai.map({});
+      if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法生成语义地图' });
+      return sendJson(res, 200, result);
+    } catch (err) { return sendJson(res, 400, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/install' && method === 'GET') {
+    return sendJson(res, 200, ai.installInfo());
+  }
+  if (pathname === '/api/ai/install' && method === 'POST') {
+    try {
+      const result = await ai.install();
+      return sendJson(res, 200, { ...result, status: ai.installInfo() });
+    } catch (err) { return sendJson(res, 400, { error: err.message }); }
+  }
   if (pathname === '/api/tags' && method === 'GET') {
     return sendJson(res, 200, { tags: state.tags, itemTags: state.itemTags });
   }
@@ -2968,6 +3168,7 @@ async function shutdown(code = 0) {
     try { res.end(); } catch (err) { /* ignore */ }
   }
   sseClients.clear();
+  try { await ai.stop(); } catch (err) { /* ignore */ }
   server.close(() => process.exit(code));
   setTimeout(() => process.exit(code), 1200).unref();
 }

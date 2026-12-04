@@ -77,6 +77,9 @@
         <button id="organizeBtn" class="icon-btn" title="整理分组">
           <svg class="icon"><use href="#i-merge"></use></svg>
         </button>
+        <button id="aiBtn" class="icon-btn" title="AI 语义 (A)">
+          <svg class="icon"><use href="#i-sparkles"></use></svg>
+        </button>
         <button id="tagsBtn" class="icon-btn" title="标签管理 (T)">
           <svg class="icon"><use href="#i-tag"></use></svg>
         </button>
@@ -173,7 +176,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.9.1</span>
+        <span id="versionLabel" class="version">v0.10.0</span>
       </div>
     </footer>
   </div>
@@ -328,6 +331,89 @@
     </form>
   </dialog>
 
+  <dialog id="aiDialog" class="modal ai-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">LOCAL SEMANTICS</p><h2>AI 语义</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">用 SigLIP2 在本地提取图片和视频的画面语义。第一次使用需要安装 AI 包和模型（约 4 GB），之后全部离线运行，不上传媒体。</p>
+      <section class="ai-status-box">
+        <div class="ai-status-main">
+          <span id="aiStatusDot" class="status-dot"></span>
+          <div><strong id="aiStatusTitle">AI 模块未开启</strong><p id="aiStatusText">按需安装，不会影响普通浏览和播放。</p></div>
+        </div>
+        <div class="ai-status-actions">
+          <button id="aiEnableBtn" type="button" class="btn btn-primary btn-sm">开启</button>
+          <button id="aiInstallBtn" type="button" class="btn btn-primary btn-sm" hidden>下载并安装</button>
+        </div>
+      </section>
+      <pre id="aiInstallLog" class="ai-install-log" hidden></pre>
+      <section class="ai-index-box">
+        <div class="ai-section-head"><div><strong>媒体语义索引</strong><span id="aiIndexCount">尚未建立</span></div>
+          <div class="ai-index-actions">
+            <button id="aiIndexBtn" type="button" class="btn btn-primary btn-sm">建立索引</button>
+            <button id="aiReindexBtn" type="button" class="btn btn-ghost btn-sm">强制重建</button>
+            <button id="aiCancelIndexBtn" type="button" class="btn btn-ghost btn-sm" hidden>停止</button>
+          </div>
+        </div>
+        <div id="aiProgress" class="tag-progress" hidden>
+          <div class="tag-bar"><span id="aiBarFill"></span></div>
+          <p id="aiProgressText"></p>
+        </div>
+        <p class="hint">图片提取 1 个向量；5 分钟以内的视频取 12 帧作为一个向量；更长视频会分段保留不同场景。</p>
+      </section>
+      <section class="ai-search-box">
+        <div class="ai-section-head"><div><strong>自然语言检索</strong><span>用一句话找画面</span></div></div>
+        <div class="ai-search-row">
+          <input id="aiSearchInput" class="input" type="search" placeholder="例如：夜晚的街道、海边日落、穿黑色衣服的人" spellcheck="false">
+          <button id="aiSearchBtn" type="button" class="btn btn-primary">搜索</button>
+        </div>
+        <div id="aiSearchResults" class="ai-result-list"></div>
+      </section>
+      <section class="ai-map-entry">
+        <div><strong>语义地图</strong><span>按画面相似度把媒体铺成一张图，圈选后可以直接随机播放。</span></div>
+        <button id="aiMapBtn" type="button" class="btn btn-ghost btn-sm">生成语义地图</button>
+      </section>
+      <div class="modal-foot"><span class="hint">模型、索引和标签全部保存在本机</span><button class="btn btn-primary" value="close">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="aiTagDialog" class="modal ai-tag-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">AI TAG FILTER</p><h2 id="aiTagTitle">AI 筛选标签</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">先用文本描述找出候选画面；手动样本达到 2 个后，会自动改用这些样本的视觉原型。拖动阈值可以控制强弱标签的范围。</p>
+      <p id="aiTagStats" class="ai-tag-stats">正在计算…</p>
+      <canvas id="aiTagHist" class="ai-tag-hist" width="620" height="130"></canvas>
+      <label class="field ai-threshold-row"><span>置信度阈值</span><span class="field-inline"><input id="aiTagThreshold" class="range" type="range" min="-1" max="1" step="0.005"><em id="aiTagThresholdValue">0.00</em></span></label>
+      <p id="aiTagAbove" class="hint"></p>
+      <div id="aiTagPreviewList" class="ai-result-list"></div>
+      <div class="modal-foot"><span class="hint">只会写入虚线弱标签，不会覆盖手动标签</span><button id="aiTagApplyBtn" type="button" class="btn btn-primary">应用为弱标签</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="aiMapDialog" class="modal ai-map-modal">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">SEMANTIC MAP</p><h2>语义地图</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p class="modal-desc">距离越近代表画面越相似。点击点可以查看媒体，点击右侧簇可以选中一组，再直接随机播放这一簇。</p>
+      <div class="ai-map-layout">
+        <canvas id="aiMapCanvas" class="ai-map-canvas" width="760" height="560"></canvas>
+        <aside class="ai-map-side">
+          <div class="ai-section-head"><div><strong>画面簇</strong><span id="aiMapMeta"></span></div></div>
+          <div id="aiClusterList" class="ai-cluster-list"></div>
+          <button id="aiMapRandomBtn" type="button" class="btn btn-primary btn-sm" disabled>随机播放选中簇</button>
+        </aside>
+      </div>
+      <div class="modal-foot"><span id="aiMapHint" class="hint">生成地图需要先建立语义索引</span><button class="btn btn-ghost" value="close">关闭</button></div>
+    </form>
+  </dialog>
+
   <dialog id="settingsDialog" class="modal settings-modal">
     <form method="dialog" class="modal-inner">
       <div class="modal-head">
@@ -384,6 +470,12 @@
               <option value="all">组内全部播放</option>
             </select>
           </label>
+        </section>
+        <section class="setting-section ai-setting-section">
+          <h3>AI 语义</h3>
+          <label class="field switch-row"><span>启用本地语义模块</span><input id="settingAiEnabled" type="checkbox" class="switch"></label>
+          <p id="settingAiStatus" class="hint">按需安装，图片和视频不会离开本机。</p>
+          <button id="aiManageBtn" type="button" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-sparkles"></use></svg>打开 AI 面板</button>
         </section>
         <section class="setting-section">
           <h3>外观与行为</h3>
@@ -493,6 +585,7 @@
       <div class="panel-actions">
         <button id="playerRevealBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-folder"></use></svg>在资源管理器中显示</button>
         <button id="playerOpenBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>用默认程序打开</button>
+        <button id="playerSimilarBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-sparkles"></use></svg>找相似画面</button>
       </div>
     </aside>
 
