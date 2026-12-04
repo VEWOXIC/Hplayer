@@ -159,7 +159,7 @@ export async function api(path, options = {}) {
     response = await fetch(path, init);
   } catch (err) {
     if (err && err.name === 'AbortError') throw err;
-    throw new Error('无法连接本地服务，请确认 HPlayer 仍在运行');
+    throw new Error('无法连接本地服务，请确认 HolyPlayer 仍在运行');
   }
   let data = null;
   const text = await response.text();

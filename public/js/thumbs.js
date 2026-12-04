@@ -1,6 +1,6 @@
 import { mediaUrl } from './core.js';
 
-const DB_NAME = 'hplayer-thumbs';
+const DB_NAME = 'holyplayer-thumbs';
 const DB_VERSION = 1;
 const STORE = 'thumbs';
 const MAX_SIDE = 560;

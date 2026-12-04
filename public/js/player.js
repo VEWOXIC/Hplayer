@@ -265,7 +265,7 @@ export class Player {
       else { this.isPaused = true; this.updatePlayButton(false); }
     } else if (item.kind === 'video') {
       if (!canPlayHevc && isHevcItem(item)) {
-        this.showError(item, '当前浏览器不支持 HEVC/H.265 解码，这个视频无法在这里播放。用 Microsoft Edge 打开 HPlayer 即可原样播放，不需要转换文件。', { edge: true });
+        this.showError(item, '当前浏览器不支持 HEVC/H.265 解码，这个视频无法在这里播放。用 Microsoft Edge 打开 HolyPlayer 即可原样播放，不需要转换文件。', { edge: true });
         this.media = null;
         return;
       }

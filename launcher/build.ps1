@@ -23,7 +23,7 @@ $refs = @(
   (Join-Path $root 'Microsoft.Web.WebView2.WinForms.dll')
 )
 
-$out = Join-Path $root 'HPlayer.exe'
+$out = Join-Path $root 'HolyPlayer.exe'
 $args = @(
   '/nologo',
   '/target:winexe',
@@ -35,7 +35,7 @@ $args = @(
 $icon = Join-Path $root 'app.ico'
 if (Test-Path $icon) { $args += ('/win32icon:' + $icon) }
 foreach ($ref in $refs) { $args += ('/reference:' + $ref) }
-$args += (Join-Path $PSScriptRoot 'HPlayerHost.cs')
+$args += (Join-Path $PSScriptRoot 'HolyPlayerHost.cs')
 
 & $csc @args
 if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }

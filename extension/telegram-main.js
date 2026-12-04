@@ -1,4 +1,4 @@
-// HPlayer Telegram Web 采集脚本（MAIN world）
+// HolyPlayer Telegram Web 采集脚本（MAIN world）
 // 在 web.telegram.org 页面上下文中运行，负责读取当前媒体查看器 / 最近消息里的
 // 图片与视频，并把 blob: 或带登录凭据的媒体流分块交给 content script。
 (() => {
@@ -200,7 +200,7 @@
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiters.delete(key);
-        reject(new Error('HPlayer 响应超时'));
+        reject(new Error('HolyPlayer 响应超时'));
       }, timeout);
       waiters.set(key, {
         resolve: () => {

@@ -1,9 +1,9 @@
 #!/usr/bin/env python
-"""HPlayer AI sidecar.
+"""HolyPlayer AI sidecar.
 
 Local-only SigLIP2 embedding service. The Node main process starts this
 process, talks to it over 127.0.0.1 with a per-run token, and stops it when
-HPlayer exits. No request leaves the machine.
+HolyPlayer exits. No request leaves the machine.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 
 def log_event(payload):
@@ -926,7 +926,7 @@ SERVICE = None
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "HPlayerAI/" + VERSION
+    server_version = "HolyPlayerAI/" + VERSION
 
     def log_message(self, fmt, *args):
         return

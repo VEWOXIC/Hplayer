@@ -69,7 +69,7 @@ export function createAIService(options = {}) {
       path.join(modelsDir, DEFAULT_MODEL),
       path.join(aiDir, 'model'),
     ];
-    if (process.env.HPLAYER_AI_MODEL) list.unshift(process.env.HPLAYER_AI_MODEL);
+    if (process.env.HOLYPLAYER_AI_MODEL) list.unshift(process.env.HOLYPLAYER_AI_MODEL);
     return [...new Set(list)];
   }
 

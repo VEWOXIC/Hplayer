@@ -9,7 +9,7 @@ $Models = Join-Path $Here "models"
 $ModelDir = Join-Path $Models $Model
 $Reqs = Join-Path $Here "requirements.txt"
 
-Write-Host "HPlayer AI setup" -ForegroundColor Cyan
+Write-Host "HolyPlayer AI setup" -ForegroundColor Cyan
 Write-Host "  model: $Model"
 
 # Reuse the user's proxy if one is configured; HuggingFace needs it on some networks.
@@ -24,7 +24,7 @@ try {
 
 if (-not (Test-Path $Python)) {
   Write-Host "Downloading Python 3.11.9..." -ForegroundColor Yellow
-  $installer = Join-Path $env:TEMP "hplayer-python-3.11.9-amd64.exe"
+  $installer = Join-Path $env:TEMP "holyplayer-python-3.11.9-amd64.exe"
   if (-not (Test-Path $installer)) {
     Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe" -OutFile $installer
   }
