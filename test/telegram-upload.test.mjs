@@ -120,6 +120,19 @@ test('Telegram 分块上传 -> 写入 HPlayer 导入 -> 扫描并建立分组', 
   const added = await postJson(base, '/api/sources/add', { path: sourceDir });
   assert.equal(added.status, 200, JSON.stringify(added.data));
 
+  const origin = 'chrome-extension://hplayer-test';
+  const preflight = await fetch(base + '/api/import/upload/chunk', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: origin,
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type'
+    }
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+  assert.match(preflight.headers.get('access-control-allow-headers') || '', /content-type/i);
+
   const firstTitle = '测试单文件';
   const firstGroup = fileGroup(firstTitle, [{ name: 'telegram-demo-1.png', bytes: PNG }]);
   const firstId = await begin(base, firstGroup);
