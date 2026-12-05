@@ -935,7 +935,7 @@ kbd {
   top: 44px;
   right: 10px;
   z-index: 5;
-  display: none;
+  display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
@@ -943,9 +943,6 @@ kbd {
   opacity: 0.94;
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
-.grid[data-size="medium"] .card-tag-dots,
-.grid[data-size="large"] .card-tag-dots { display: flex; }
-.card:hover .card-tag-dots,
 .card.tag-dots-out .card-tag-dots { opacity: 0; transform: translateX(10px); }
 .card-sub .sep { opacity: 0.45; }
 .card-sub .sub-item { overflow: hidden; text-overflow: ellipsis; }
@@ -1882,9 +1879,13 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   gap: 1px;
   max-height: min(62vh, 420px);
   overflow-y: auto;
-  scrollbar-width: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
-.tag-dock-list::-webkit-scrollbar { display: none; }
+.tag-dock-list::-webkit-scrollbar { width: 4px; }
+.tag-dock-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 999px; }
+.tag-dock-list::-webkit-scrollbar-track { background: transparent; }
 .tag-dock-empty { padding: 4px 8px; font-size: 10px; color: rgba(233, 238, 250, 0.46); }
 .tag-dock-row {
   display: flex;
@@ -1906,15 +1907,29 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .tag-dock-row:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
 .tag-dock-row.none { opacity: 0.56; }
 .tag-dock-row.none:hover { opacity: 0.92; }
+.tag-dock-row.tag-dock-add { color: rgba(240, 244, 255, 0.58); }
+.tag-dock-row.tag-dock-add:hover { color: #fff; }
+.tag-dock-row.tag-dock-add .icon { width: 11px; height: 11px; flex: none; opacity: 0.8; }
+.tag-dock-input {
+  width: calc(100% - 8px);
+  margin: 3px 4px;
+  padding: 5px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font: inherit;
+  font-size: 10.5px;
+  outline: none;
+}
+.tag-dock-input:focus { border-color: color-mix(in srgb, var(--accent) 65%, transparent); background: rgba(255, 255, 255, 0.11); }
+.tag-dock-input::placeholder { color: rgba(240, 244, 255, 0.42); }
 .tag-dock-row.none .tag-dot {
   background: transparent;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tag-color, #7c9cff) 55%, transparent);
 }
 .tag-dock-row.weak .tag-dock-name { opacity: 0.72; border-bottom: 1px dashed rgba(255, 255, 255, 0.3); }
 .tag-dock-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
-.tag-dock .tag-manage-link { align-self: flex-start; margin: 5px 0 0 8px; font-size: 9.5px; }
-.tag-manage-link { border: 0; background: transparent; color: var(--accent); font-size: 10px; cursor: pointer; padding: 0; }
-.tag-manage-link:hover { color: #fff; }
 .tag-chip-list { display: flex; flex-wrap: wrap; gap: 5px; }
 .tag-dot {
   width: 6px; height: 6px; border-radius: 50%;

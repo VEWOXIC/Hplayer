@@ -144,6 +144,8 @@ let tagPopoverEntry = null;
 let tagPopoverCard = null;
 let tagPopoverTimer = 0;
 let tagPopoverCloseTimer = 0;
+let tagDockExpanded = false;
+let tagDockInputActive = false;
 let hoverStage = null;
 let hoverStageCard = null;
 let hoverStageHideTimer = 0;
@@ -216,7 +218,7 @@ function cacheEls() {
     'settingShowBlocked', 'settingPrivacy', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
     'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
-    'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList', 'tagPopoverManage',
+    'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
@@ -302,14 +304,25 @@ function bindUi() {
     renderAll({ resetScroll: true });
   });
   els.manageTagsBtn.addEventListener('click', () => openTagsDialog());
-  els.tagPopoverManage.addEventListener('click', () => { closeTagPopover(0); openTagsDialog(); });
   els.tagPopover.addEventListener('mouseenter', () => {
     clearTimeout(tagPopoverCloseTimer);
+    if (!tagDockExpanded && tagPopoverEntry) {
+      tagDockExpanded = true;
+      renderTagDock(tagPopoverEntry, true);
+      requestAnimationFrame(positionTagDock);
+    }
   });
   els.tagPopover.addEventListener('mouseleave', () => {
+    if (tagDockInputActive) return;
     scheduleCloseTagPopover();
     const card = tagPopoverCard;
     if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 80);
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!tagPopover || tagPopover.hidden) return;
+    if (tagPopover.contains(event.target)) return;
+    if (tagPopoverCard && tagPopoverCard.contains(event.target)) return;
+    closeTagPopover(0);
   });
   els.createTagBtn.addEventListener('click', () => createTag());
   els.newTagName.addEventListener('keydown', (event) => {
@@ -1664,6 +1677,7 @@ function renderTagFilter() {
 
 async function toggleTagForItems(items, tag, value) {
   if (!items || !items.length || !tag) return;
+  tagDockInputActive = false;
   const ids = [...new Set(items.map((item) => item.id))];
   try {
     const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: !!value } });
@@ -1696,7 +1710,7 @@ function refreshTagViews() {
     updateTagFeatureCount();
   }
   if (tagPopover && !tagPopover.hidden && tagPopoverEntry) {
-    renderTagDock(tagPopoverEntry);
+    renderTagDock(tagPopoverEntry, tagDockExpanded);
     requestAnimationFrame(positionTagDock);
   }
   if (player.isOpen) player.renderTags();
@@ -1711,18 +1725,23 @@ function ensureTagPopover() {
   tagPopoverList = els.tagPopoverList || document.getElementById('tagPopoverList');
 }
 
-function renderTagDock(entry) {
+function renderTagDock(entry, expanded = tagDockExpanded) {
   if (!tagPopover || !tagPopoverList) return;
   const found = tagsOfItems(entry.items);
+  const assignedIds = new Set(found.map((info) => info.tag.id));
   const modeById = new Map(found.map((info) => [info.tag.id, info.manual ? 'manual' : 'weak']));
   const rank = (mode) => (mode === 'manual' ? 0 : mode === 'weak' ? 1 : 2);
+  const assigned = state.tags.filter((tag) => assignedIds.has(tag.id))
+    .sort((a, b) => rank(modeById.get(a.id)) - rank(modeById.get(b.id)));
+  const unassigned = state.tags.filter((tag) => !assignedIds.has(tag.id));
+  const visible = expanded || !assigned.length ? assigned.concat(unassigned) : assigned;
   tagPopoverList.replaceChildren();
   if (!state.tags.length) {
-    tagPopoverList.append(el('span', 'tag-dock-empty', '还没有标签'));
+    if (expanded) appendTagDockAdd(entry);
+    else tagPopoverList.append(el('span', 'tag-dock-empty', '还没有标签'));
     return;
   }
-  const ordered = state.tags.slice().sort((a, b) => (rank(modeById.get(a.id) || 'none') - rank(modeById.get(b.id) || 'none')));
-  for (const tag of ordered) {
+  for (const tag of visible) {
     const mode = modeById.get(tag.id) || 'none';
     const row = el('button', 'tag-dock-row ' + mode);
     row.type = 'button';
@@ -1738,6 +1757,88 @@ function renderTagDock(entry) {
     });
     tagPopoverList.append(row);
   }
+  if (expanded) appendTagDockAdd(entry);
+}
+
+function appendTagDockAdd(entry) {
+  if (!tagPopoverList) return;
+  if (tagDockInputActive) {
+    const input = el('input', 'tag-dock-input');
+    input.type = 'text';
+    input.maxLength = 24;
+    input.placeholder = '输入新标签，回车添加';
+    input.spellcheck = false;
+    input.addEventListener('keydown', (event) => handleTagDockInput(event, entry, input));
+    tagPopoverList.append(input);
+    requestAnimationFrame(() => input.focus({ preventScroll: true }));
+    return;
+  }
+  const row = el('button', 'tag-dock-row tag-dock-add');
+  row.type = 'button';
+  row.append(icon('plus'), el('span', 'tag-dock-name', '新建标签'));
+  row.title = '直接输入一个新标签，并打在当前媒体上';
+  row.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    startTagDockAdd(entry);
+  });
+  tagPopoverList.append(row);
+}
+
+function startTagDockAdd(entry) {
+  tagDockInputActive = true;
+  if (tagPopoverList) {
+    tagPopoverList.querySelector('.tag-dock-add')?.remove();
+    const input = el('input', 'tag-dock-input');
+    input.type = 'text';
+    input.maxLength = 24;
+    input.placeholder = '输入新标签，回车添加';
+    input.spellcheck = false;
+    input.addEventListener('keydown', (event) => handleTagDockInput(event, entry, input));
+    tagPopoverList.append(input);
+    requestAnimationFrame(() => input.focus({ preventScroll: true }));
+  }
+}
+
+async function handleTagDockInput(event, entry, input) {
+  event.stopPropagation();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    tagDockInputActive = false;
+    renderTagDock(entry, true);
+    return;
+  }
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  const name = input.value.trim();
+  if (!name) return;
+  input.disabled = true;
+  try {
+    await quickAddTag(name, entry);
+    tagDockInputActive = false;
+    renderTagDock(entry, true);
+    requestAnimationFrame(positionTagDock);
+  } catch (err) {
+    input.disabled = false;
+    input.focus();
+    toast(err.message || '无法创建标签', { type: 'error' });
+  }
+}
+
+async function quickAddTag(name, entry) {
+  let tag = state.tags.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  let created = null;
+  if (!tag) {
+    created = await api('/api/tags', { body: { action: 'create', name, color: randomTagColor() } });
+    tag = created.tag;
+    if (Array.isArray(created.tags)) state.tags = created.tags;
+  }
+  if (!tag) throw new Error('无法创建标签');
+  const ids = [...new Set(entry.items.map((item) => item.id))];
+  const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: true } });
+  if (created && Array.isArray(created.tags)) result.tags = created.tags;
+  applyTagsPayload(result);
+  toast('已添加标签：' + tag.name);
 }
 
 function positionTagDock() {
@@ -1745,6 +1846,7 @@ function positionTagDock() {
   const rect = tagPopoverCard.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
+  if (tagPopoverList) tagPopoverList.style.maxHeight = Math.max(24, Math.floor(rect.height - 4)) + 'px';
   const width = tagPopover.offsetWidth || 150;
   const height = tagPopover.offsetHeight || 120;
   let left = rect.right - 4;
@@ -1760,10 +1862,12 @@ function positionTagDock() {
 
 function scheduleTagPopover(card, entry) {
   ensureTagPopover();
-  clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
   if (!tagPopover) return;
-  tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 80);
+  if (tagPopoverCard === card && !tagPopover.hidden) return;
+  if (tagPopoverTimer && tagPopoverCard === card) return;
+  clearTimeout(tagPopoverTimer);
+  tagPopoverTimer = setTimeout(() => { tagPopoverTimer = 0; openTagPopover(card, entry); }, 80);
 }
 
 function openTagPopover(card, entry) {
@@ -1773,7 +1877,9 @@ function openTagPopover(card, entry) {
   tagPopoverEntry = entry;
   tagPopoverCard = card;
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
-  renderTagDock(entry);
+  tagDockExpanded = false;
+  tagDockInputActive = false;
+  renderTagDock(entry, false);
   tagPopover.hidden = false;
   card.classList.add('tag-dots-out');
   positionTagDock();
@@ -1793,6 +1899,8 @@ function closeTagPopover(delay = 0) {
     if (tagPopoverCard) tagPopoverCard.classList.remove('tag-dots-out');
     tagPopoverEntry = null;
     tagPopoverCard = null;
+    tagDockExpanded = false;
+    tagDockInputActive = false;
   };
   if (delay > 0) tagPopoverCloseTimer = setTimeout(hide, delay);
   else hide();
@@ -2974,8 +3082,12 @@ function createCard(entry, index) {
   });
 
   let hoverTimer = 0;
-  card.addEventListener('mouseenter', () => {
-    scheduleTagPopover(card, entry);
+  const wantsTagDock = (event) => {
+    const rect = card.getBoundingClientRect();
+    return event.clientX >= rect.left + rect.width * (2 / 3);
+  };
+  card.addEventListener('mouseenter', (event) => {
+    if (wantsTagDock(event)) scheduleTagPopover(card, entry);
     if (isStack) {
       if (entry.cover && entry.cover.kind === 'image') card.classList.add('privacy-revealed');
       scheduleStackPopover(card, entry);
@@ -2984,6 +3096,18 @@ function createCard(entry, index) {
     clearTimeout(hoverTimer);
     const delay = clamp(Number(state.settings.hoverDelay) || 0, 0, 2000);
     hoverTimer = setTimeout(() => startHoverPreview(card, entry), delay);
+  });
+  card.addEventListener('mousemove', (event) => {
+    if (state.drag) return;
+    if (wantsTagDock(event)) {
+      if (!(tagPopoverCard === card && tagPopover && !tagPopover.hidden)) scheduleTagPopover(card, entry);
+      return;
+    }
+    clearTimeout(tagPopoverTimer);
+    tagPopoverTimer = 0;
+    if (tagPopoverCard === card && tagPopover && !tagPopover.hidden && !tagPopover.matches(':hover') && !tagDockInputActive) {
+      scheduleCloseTagPopover(60);
+    }
   });
   card.addEventListener('mouseleave', (event) => {
     clearTimeout(hoverTimer);

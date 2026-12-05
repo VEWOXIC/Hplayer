@@ -74,7 +74,7 @@ async function startMock() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/api/status') {
-      return json(res, { version: '0.13.8-test', root: 'Z:\\media', count: 2, scanning: false, watcher: true, sources: 1 });
+      return json(res, { version: '0.13.9-test', root: 'Z:\\media', count: 2, scanning: false, watcher: true, sources: 1 });
     }
     if (req.method === 'GET' && url.pathname === '/api/ai/status') {
       return json(res, { enabled: true, installed: true, running: true, indexed: { indexed: 2, images: 1, videos: 1 } });
@@ -83,7 +83,7 @@ async function startMock() {
       return json(res, { items: ITEMS, stacks: STACKS, count: 2, root: 'Z:\\media' });
     }
     if (req.method === 'GET' && url.pathname === '/api/bootstrap') {
-      return json(res, { version: '0.13.8-test', state: STATE, sources: [{ id: 'src_demo', path: 'Z:\\media', enabled: true }], cache: null });
+      return json(res, { version: '0.13.9-test', state: STATE, sources: [{ id: 'src_demo', path: 'Z:\\media', enabled: true }], cache: null });
     }
     if (req.method === 'GET' && url.pathname === '/api/sources') {
       return json(res, { sources: [{ id: 'src_demo', name: 'media', path: 'Z:\\media', enabled: true, count: 2, watchActive: true }] });
@@ -166,7 +166,7 @@ test('MCP initializes, lists tools, reads library and applies tags', async () =>
 
     const status = await mcp.request('tools/call', { name: 'holyplayer_status', arguments: {} });
     const statusPayload = JSON.parse(status.result.content[0].text);
-    assert.equal(statusPayload.status.version, '0.13.8-test');
+    assert.equal(statusPayload.status.version, '0.13.9-test');
     assert.equal(statusPayload.ai.running, true);
 
     const items = await mcp.request('tools/call', { name: 'holyplayer_list_items', arguments: { query: 'sunset', limit: 10 } });
