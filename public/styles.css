@@ -695,6 +695,27 @@ kbd {
 .card.previewing .card-media img.card-thumb { opacity: 0.35; }
 .card.is-stack .card-quick { display: none; }
 
+/* privacy mode: everything is veiled until a hover preview actually starts playing */
+.privacy-mask {
+  position: absolute; inset: 0; z-index: 3;
+  display: none; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
+  color: rgba(233, 238, 250, 0.84);
+  font-size: 10px; letter-spacing: 0.12em;
+  background: radial-gradient(circle at 50% 42%, rgba(9, 11, 18, 0.18), rgba(9, 11, 18, 0.72) 72%);
+  pointer-events: none;
+}
+.privacy-mask .icon { width: 21px; height: 21px; opacity: 0.9; }
+.privacy-mode .card:not(.privacy-revealed) .privacy-mask { display: flex; }
+.privacy-mode .card:not(.privacy-revealed) .card-media img,
+.privacy-mode .card:not(.privacy-revealed) .card-media video {
+  filter: blur(30px) saturate(0.55) brightness(0.5);
+  transform: scale(1.12);
+}
+.privacy-mode .stack-item img,
+.privacy-mode .stack-item video { filter: blur(16px) saturate(0.6) brightness(0.55); transform: scale(1.1); }
+.privacy-mode .search-suggest-thumb img,
+.privacy-mode .ai-result img { filter: blur(12px) saturate(0.6) brightness(0.58); transform: scale(1.08); }
+
 .card-shade {
   position: absolute;
   inset: 0;
@@ -1646,7 +1667,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   .semantic-threshold { margin-left: auto; padding: 0; }
   .semantic-threshold input[type="range"] { width: 64px; }
   .semantic-threshold span { display: none; }
-  .top-actions .icon-btn:not(#settingsBtn):not(#showBlockedBtn) { display: none; }
+  .top-actions .icon-btn:not(#settingsBtn):not(#showBlockedBtn):not(#privacyBtn) { display: none; }
   .filter-right .select { max-width: 110px; }
   .density { display: none; }
   .welcome h1 { font-size: 30px; }

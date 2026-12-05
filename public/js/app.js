@@ -17,6 +17,7 @@ const DEFAULT_SETTINGS = {
   theme: 'dark',
   watchFolder: true,
   showBlocked: false,
+  privacyMode: false,
   random: {
     type: 'all',
     duration: 'any',
@@ -192,7 +193,7 @@ function cacheEls() {
     'welcome', 'emptyState', 'emptyTitle', 'emptyText', 'grid', 'gridSentinel', 'loadingMore',
     'welcomePickBtn', 'welcomePathBtn', 'emptyPickBtn', 'emptyRefreshBtn', 'folderBtn', 'folderLabel',
     'searchInput', 'searchAiBtn', 'searchSuggest', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
-    'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn',
+    'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn', 'privacyBtn',
     'typeChips', 'sortSelect',
     'densityButtons', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
@@ -204,7 +205,7 @@ function cacheEls() {
     'settingImageDuration', 'settingHoverDelay', 'settingVolume', 'settingAutoplay',
     'randomType', 'randomDuration', 'randomRecency', 'randomAffinity', 'randomStrength', 'randomStrengthValue',
     'randomLikedOnly', 'randomStackMode', 'settingGridSize', 'settingTheme', 'settingWatchFolder',
-    'settingShowBlocked', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
+    'settingShowBlocked', 'settingPrivacy', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
     'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList', 'tagPopoverManage',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
@@ -268,6 +269,7 @@ function bindUi() {
   els.organizeBtn.addEventListener('click', () => toggleSelectMode());
   els.settingsBtn.addEventListener('click', () => openSettings());
   els.showBlockedBtn.addEventListener('click', () => setSetting('showBlocked', !state.settings.showBlocked));
+  els.privacyBtn.addEventListener('click', () => setSetting('privacyMode', !state.settings.privacyMode));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
   els.aiBtn.addEventListener('click', () => openAiDialog());
   els.aiEnableBtn.addEventListener('click', () => toggleAiEnabled(true));
@@ -472,6 +474,7 @@ function bindUi() {
   els.settingTheme.addEventListener('change', () => setSetting('theme', els.settingTheme.value));
   els.settingWatchFolder.addEventListener('change', () => setSetting('watchFolder', els.settingWatchFolder.checked));
   els.settingShowBlocked.addEventListener('change', () => setSetting('showBlocked', els.settingShowBlocked.checked));
+  els.settingPrivacy.addEventListener('change', () => setSetting('privacyMode', els.settingPrivacy.checked));
 
   els.randomType.addEventListener('change', () => setSetting('random.type', els.randomType.value));
   els.randomDuration.addEventListener('change', () => setSetting('random.duration', els.randomDuration.value));
@@ -579,12 +582,29 @@ function applyServerState(serverState) {
   state.settings = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), serverState.settings || {});
   state.settings.random = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.random)), (serverState.settings && serverState.settings.random) || {});
   state.settings.ai = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.ai)), (serverState.settings && serverState.settings.ai) || {});
+  applyPrivacyMode(!!state.settings.privacyMode, { silent: true });
   state.lastPlayedId = serverState.lastPlayedId || state.lastPlayedId;
   state.watchActive = !!serverState.watchActive;
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
   setTheme(state.settings.theme);
   updateFolderLabel();
   updateWatchStatus();
+}
+
+function applyPrivacyMode(value, options = {}) {
+  const on = !!value;
+  document.documentElement.classList.toggle('privacy-mode', on);
+  try { localStorage.setItem('holyplayer.privacy-mode', on ? '1' : '0'); } catch (err) { /* ignore */ }
+  if (els.privacyBtn) {
+    els.privacyBtn.classList.toggle('active', on);
+    els.privacyBtn.title = on ? '隐私模式已开启：悬停激活播放时才显示' : '隐私模式：模糊所有缩略图，悬停播放时才显示';
+  }
+  if (els.settingPrivacy) els.settingPrivacy.checked = on;
+  if (on) {
+    $$('.card.previewing').forEach((card) => stopHoverPreview(card));
+    $$('.card.privacy-revealed').forEach((card) => card.classList.remove('privacy-revealed'));
+  }
+  if (!options.silent) renderAll({ resetScroll: false });
 }
 
 function syncSettingsUi() {
@@ -605,6 +625,7 @@ function syncSettingsUi() {
   els.settingTheme.value = s.theme || 'dark';
   els.settingWatchFolder.checked = !!s.watchFolder;
   els.settingShowBlocked.checked = !!s.showBlocked;
+  applyPrivacyMode(!!s.privacyMode, { silent: true });
   if (els.settingAiEnabled) els.settingAiEnabled.checked = !!(s.ai && s.ai.enabled);
   applyAiStatusUi();
   els.showBlockedBtn.classList.toggle('active', !!s.showBlocked);
@@ -2675,6 +2696,9 @@ function createCard(entry, index) {
   img.decoding = 'async';
   img.loading = 'lazy';
   media.append(img);
+  const privacyMask = el('div', 'privacy-mask');
+  privacyMask.append(icon('lock'), el('span', '', '隐私模式'));
+  media.append(privacyMask);
   frame.append(media);
   frame.append(el('div', 'card-shade'));
 
@@ -2876,7 +2900,8 @@ function startHoverPreview(card, entry) {
     video.playsInline = true;
     video.preload = 'auto';
     video.addEventListener('loadeddata', () => { video.classList.add('ready'); if (play) play.classList.add('playing'); });
-    video.addEventListener('error', () => { video.remove(); if (play) play.classList.remove('playing'); });
+    video.addEventListener('playing', () => card.classList.add('privacy-revealed'), { once: true });
+    video.addEventListener('error', () => { video.remove(); if (play) play.classList.remove('playing'); card.classList.remove('privacy-revealed'); });
     media.append(video);
     card._preview = video;
     card.classList.add('previewing');
@@ -2889,7 +2914,7 @@ function startHoverPreview(card, entry) {
     gif.className = 'card-preview';
     gif.alt = '';
     gif.src = mediaUrl(item);
-    gif.addEventListener('load', () => gif.classList.add('ready'));
+    gif.addEventListener('load', () => { gif.classList.add('ready'); card.classList.add('privacy-revealed'); });
     gif.addEventListener('error', () => gif.remove());
     media.append(gif);
     card._preview = gif;
@@ -2899,7 +2924,7 @@ function startHoverPreview(card, entry) {
 
 function stopHoverPreview(card) {
   if (!card) return;
-  card.classList.remove('previewing');
+  card.classList.remove('previewing', 'privacy-revealed');
   const play = card.querySelector('.card-play');
   if (play) play.classList.remove('playing');
   const preview = card._preview;
@@ -3050,6 +3075,10 @@ async function setSetting(path, value, options = {}) {
     els.grid.dataset.size = value;
     els.settingGridSize.value = value;
     $$('#densityButtons [data-size]').forEach((button) => button.classList.toggle('active', button.getAttribute('data-size') === value));
+  }
+  if (path === 'privacyMode') {
+    applyPrivacyMode(!!value);
+    toast(value ? '隐私模式已开启：只有悬停播放时才显示画面' : '隐私模式已关闭');
   }
   if (path === 'showBlocked') {
     els.settingShowBlocked.checked = !!value;
