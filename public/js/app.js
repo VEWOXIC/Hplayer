@@ -134,6 +134,7 @@ let stackRefs = null;
 let stackPopover = null;
 let stackPopoverRefs = null;
 let stackPopoverEntry = null;
+let stackPopoverShell = null;
 let stackPopoverTimer = 0;
 let stackPopoverCloseTimer = 0;
 let dragHint = null;
@@ -342,12 +343,21 @@ function bindUi() {
   els.manageTagsBtn.addEventListener('click', () => openTagsDialog());
   els.tagPopover.addEventListener('mouseenter', () => {
     clearTimeout(tagPopoverCloseTimer);
+    clearTimeout(stackPopoverCloseTimer);
     if (!tagDockExpanded && tagPopoverEntry) {
       tagDockExpanded = true;
       renderTagDock(tagPopoverEntry, true);
       requestAnimationFrame(positionTagDock);
     }
   });
+  // The dock lives outside the preview overlay. Wheel-scrolling its list must
+  // not bubble to the page underneath (which closes the preview) or steal the
+  // hover state from the dock itself.
+  els.tagPopover.addEventListener('wheel', (event) => {
+    event.stopPropagation();
+    clearTimeout(tagPopoverCloseTimer);
+    clearTimeout(stackPopoverCloseTimer);
+  }, { passive: true });
   els.tagPopover.addEventListener('mouseleave', () => {
     if (tagDockInputActive) return;
     scheduleCloseTagPopover();
@@ -1969,7 +1979,7 @@ function refreshTagViews() {
     const dots = renderCardTagDots(entry.items);
     if (dots) frame.append(dots);
   }
-  for (const button of $$('.stack-item-tag', els.grid)) {
+  for (const button of $$('.stack-item-tag')) {
     const item = state.itemMap.get(button.dataset.id);
     if (item) updateStackItemTagButton(button, item);
   }
@@ -2187,6 +2197,7 @@ function scheduleCloseTagPopover(delay = 80) {
 function closeTagPopover(delay = 0) {
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
+  const stackAnchored = stackTagDockOpen();
   const hide = () => {
     if (tagPopover) {
       tagPopover.hidden = true;
@@ -2199,6 +2210,12 @@ function closeTagPopover(delay = 0) {
     tagPopoverCard = null;
     tagDockExpanded = false;
     tagDockInputActive = false;
+    // Closing the dock should not strand the full-screen stack preview open.
+    // Give the pointer a moment to move back into it; entering the shell
+    // clears this timer again.
+    if (stackAnchored && stackPopover && stackPopoverShell && !stackPopoverShell.matches(':hover')) {
+      scheduleCloseStackPopover(240);
+    }
   };
   if (delay > 0) tagPopoverCloseTimer = setTimeout(hide, delay);
   else hide();
@@ -3723,6 +3740,10 @@ function startHoverPreview(card, entry, item = entry.cover) {
   if (!card || !card.isConnected) return;
   stopHoverPreview(card);
   const isStackItem = card.classList.contains('stack-item');
+  // The full-screen stack overlay already shows each item at a comfortable
+  // size. Expanding a second hover stage would only dim the card behind the
+  // overlay, so keep playback inline there.
+  const inStackOverlay = !!card.closest('.stack-popover');
   const media = isStackItem ? card : card.querySelector('.card-media');
   const play = card.querySelector('.card-play');
   if (!media) return;
@@ -3739,7 +3760,7 @@ function startHoverPreview(card, entry, item = entry.cover) {
     video.addEventListener('loadeddata', () => { video.classList.add('ready'); if (play) play.classList.add('playing'); });
     video.addEventListener('playing', () => {
       card.classList.add('privacy-revealed');
-      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
+      if (!inStackOverlay && !card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
     }, { once: true });
     video.addEventListener('error', () => {
       clearTimeout(card._zoomTimer);
@@ -3763,7 +3784,7 @@ function startHoverPreview(card, entry, item = entry.cover) {
     gif.addEventListener('load', () => {
       gif.classList.add('ready');
       card.classList.add('privacy-revealed');
-      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
+      if (!inStackOverlay && !card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
     });
     gif.addEventListener('error', () => gif.remove());
     media.append(gif);
@@ -3776,7 +3797,7 @@ function startHoverPreview(card, entry, item = entry.cover) {
   if (image) {
     card._preview = image;
     card.classList.add('privacy-revealed');
-    if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
+    if (!inStackOverlay && !card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
   }
 }
 
@@ -4414,33 +4435,58 @@ function openStackModal(entry) {
   if (!stackDialog.open) stackDialog.showModal();
 }
 
+function stackTagDockOpen() {
+  return !!(
+    tagPopover && !tagPopover.hidden &&
+    tagPopoverCard && stackPopover && !stackPopover.hidden &&
+    stackPopover.contains(tagPopoverCard)
+  );
+}
+
 function ensureStackPopover() {
   if (stackPopover) return;
   stackPopover = el('div', 'stack-popover');
   stackPopover.hidden = true;
+  stackPopover.setAttribute('role', 'dialog');
+  stackPopover.setAttribute('aria-modal', 'true');
+  stackPopover.setAttribute('aria-label', '分组预览');
   stackPopover.innerHTML =
-    '<div class="stack-pop-head">' +
-      '<div class="stack-pop-title"><span class="eyebrow">STACK</span><strong id="stackPopTitle"></strong><span id="stackPopMeta"></span></div>' +
-      '<div class="stack-pop-actions">' +
-        '<button id="stackPopPlay" class="btn btn-primary btn-sm" type="button">播放整组</button>' +
-        '<button id="stackPopManage" class="btn btn-ghost btn-sm" type="button">管理</button>' +
+    '<div class="stack-pop-shell">' +
+      '<div class="stack-pop-head">' +
+        '<div class="stack-pop-title"><span class="eyebrow">STACK</span><strong id="stackPopTitle"></strong><span id="stackPopMeta"></span></div>' +
+        '<div class="stack-pop-actions">' +
+          '<button id="stackPopPlay" class="btn btn-primary btn-sm" type="button">播放整组</button>' +
+          '<button id="stackPopManage" class="btn btn-ghost btn-sm" type="button">管理</button>' +
+          '<button id="stackPopClose" class="stack-pop-close" type="button" aria-label="关闭分组预览" title="关闭 (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>' +
+        '</div>' +
       '</div>' +
-    '</div>' +
-    '<div id="stackPopGrid" class="stack-pop-grid"></div>' +
-    '<div class="stack-pop-tip">拖到其他卡片归组 · 拖到空白处移出 · 点缩略图左上角设封面</div>';
+      '<div id="stackPopGrid" class="stack-pop-grid"></div>' +
+      '<div class="stack-pop-tip">悬停播放 · 拖到其他卡片归组 · 拖到空白处移出 · 点缩略图左上角设封面 · Esc 关闭</div>' +
+    '</div>';
   document.body.append(stackPopover);
   stackPopoverRefs = {
     title: document.getElementById('stackPopTitle'),
     meta: document.getElementById('stackPopMeta'),
     grid: document.getElementById('stackPopGrid'),
     play: document.getElementById('stackPopPlay'),
-    manage: document.getElementById('stackPopManage')
+    manage: document.getElementById('stackPopManage'),
+    close: document.getElementById('stackPopClose')
   };
-  stackPopover.addEventListener('mouseenter', () => {
+  stackPopoverShell = stackPopover.querySelector('.stack-pop-shell');
+  stackPopoverShell.addEventListener('mouseenter', () => {
     clearTimeout(stackPopoverCloseTimer);
     clearTimeout(stackPopoverTimer);
   });
-  stackPopover.addEventListener('mouseleave', () => scheduleCloseStackPopover());
+  stackPopoverShell.addEventListener('mouseleave', () => scheduleCloseStackPopover());
+  stackPopover.addEventListener('pointerdown', (event) => {
+    if (event.target === stackPopover) closeStackPopover(0);
+  });
+  // The overlay is modal: wheel over the blurred backdrop should not scroll the
+  // card wall underneath. The item grid keeps its own scroll for big stacks.
+  stackPopover.addEventListener('wheel', (event) => {
+    if (event.target.closest('.stack-pop-grid')) return;
+    event.preventDefault();
+  }, { passive: false });
   stackPopoverRefs.play.addEventListener('click', () => {
     const entry = stackPopoverEntry;
     if (!entry) return;
@@ -4453,24 +4499,37 @@ function ensureStackPopover() {
     closeStackPopover(0);
     openStackModal(entry);
   });
+  stackPopoverRefs.close.addEventListener('click', () => closeStackPopover(0));
   window.addEventListener('resize', () => closeStackPopover(0));
-  document.getElementById('main').addEventListener('scroll', () => closeStackPopover(0), { passive: true });
+  document.getElementById('main').addEventListener('scroll', () => {
+    if (stackTagDockOpen()) return;
+    closeStackPopover(0);
+  }, { passive: true });
 }
 
-function positionStackPopover(card) {
-  if (!stackPopover || !card) return;
-  const rect = card.getBoundingClientRect();
-  const width = Math.min(560, window.innerWidth - 32);
-  stackPopover.style.width = width + 'px';
-  stackPopover.style.visibility = 'hidden';
+function positionStackPopover(card, entry) {
+  if (!stackPopover) return;
+  const count = entry && Array.isArray(entry.items) ? entry.items.length : 1;
+  const narrow = window.innerWidth <= 760;
+  const cols = narrow ? Math.min(2, count) :
+    count <= 2 ? count : count === 3 ? 3 : count === 4 ? 2 :
+    count <= 6 ? 3 : count <= 8 ? 4 : count <= 10 ? 5 :
+    count <= 12 ? 4 : count <= 15 ? 5 : 6;
+  // Keep a balanced grid instead of letting flexbox produce a lonely last card
+  // (six items used to become a 5 + 1 row). Width is derived from the actual
+  // viewport so columns still fit at 1366px and below.
+  const available = narrow ? window.innerWidth - 48 : Math.min(window.innerWidth - 96, 1500) - 36;
+  const rows = Math.ceil(count / cols);
+  const availableH = Math.max(240, window.innerHeight - 180);
+  const cap = narrow ? Math.min(Math.floor(window.innerWidth * 0.42), 280) :
+    cols <= 2 ? 288 : cols <= 4 ? 244 : cols <= 5 ? 214 : 191;
+  const gap = narrow ? 16 : 30;
+  const byWidth = Math.floor((available - gap * (cols - 1)) / cols);
+  const byHeight = Math.floor((availableH - gap * (rows - 1)) / rows);
+  const width = Math.max(96, Math.min(cap, byWidth, byHeight));
+  stackPopover.style.setProperty('--stack-card-w', width + 'px');
+  stackPopover.style.setProperty('--stack-cols', cols);
   stackPopover.hidden = false;
-  const height = stackPopover.offsetHeight;
-  let left = clamp(rect.left + rect.width / 2 - width / 2, 16, Math.max(16, window.innerWidth - width - 16));
-  let top = rect.bottom + 8;
-  if (top + height > window.innerHeight - 16) top = Math.max(16, rect.top - height - 12);
-  stackPopover.style.left = left + 'px';
-  stackPopover.style.top = top + 'px';
-  stackPopover.style.visibility = '';
 }
 
 function scheduleStackPopover(card, entry) {
@@ -4502,13 +4561,17 @@ function openStackPopover(card, entry) {
     stackPopoverRefs.grid.replaceChildren();
     entry.items.forEach((item) => stackPopoverRefs.grid.append(createStackItem(item, entry, true)));
   }
-  positionStackPopover(card);
+  positionStackPopover(card, entry);
   requestAnimationFrame(() => { if (stackPopover && !stackPopover.hidden) stackPopover.classList.add('open'); });
 }
 
 function scheduleCloseStackPopover(delay = 380) {
   clearTimeout(stackPopoverTimer);
   clearTimeout(stackPopoverCloseTimer);
+  // Keep the overlay alive while its tag dock is open. The dock is a sibling of
+  // the overlay in the body, so moving the pointer onto it looks like leaving
+  // the preview and would otherwise close both.
+  if (stackTagDockOpen()) return;
   stackPopoverCloseTimer = setTimeout(() => closeStackPopover(0), delay);
 }
 
@@ -4516,11 +4579,15 @@ function closeStackPopover() {
   clearTimeout(stackPopoverTimer);
   clearTimeout(stackPopoverCloseTimer);
   if (!stackPopover) return;
-  if (tagPopoverCard && stackPopover.contains(tagPopoverCard)) closeTagPopover(0);
+  const closeDock = !!(tagPopoverCard && stackPopover.contains(tagPopoverCard));
   stopStackPreviews(stackPopover);
   stackPopover.classList.remove('open');
   stackPopover.hidden = true;
   stackPopoverEntry = null;
+  // Hide the overlay first: closeTagPopover() schedules a delayed overlay
+  // close only while the overlay is still visible, so this ordering prevents
+  // a stale timer from closing the next stack the user opens.
+  if (closeDock) closeTagPopover(0);
 }
 
 function ensureDragUi() {
