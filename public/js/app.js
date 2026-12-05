@@ -217,7 +217,6 @@ function cacheEls() {
     'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
     'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList', 'tagPopoverManage',
-    'tagDockAssigned', 'tagDockAll',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
@@ -306,7 +305,6 @@ function bindUi() {
   els.tagPopoverManage.addEventListener('click', () => { closeTagPopover(0); openTagsDialog(); });
   els.tagPopover.addEventListener('mouseenter', () => {
     clearTimeout(tagPopoverCloseTimer);
-    expandTagDock();
   });
   els.tagPopover.addEventListener('mouseleave', () => {
     scheduleCloseTagPopover();
@@ -1638,25 +1636,10 @@ function renderCardTags(items) {
   return row;
 }
 
-function renderCardTagDots(items, card, entry) {
+function renderCardTagDots(items) {
   const found = tagsOfItems(items);
+  if (!found.length) return null;
   const dots = el('div', 'card-tag-dots');
-  if (!found.length) {
-    if (!card || !entry) return null;
-    const add = el('button', 'tag-dot tag-dot-add');
-    add.type = 'button';
-    add.tabIndex = -1;
-    add.title = '添加标签';
-    add.setAttribute('aria-label', '添加标签');
-    add.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openTagPopover(card, entry, { force: true });
-      expandTagDock();
-    });
-    dots.append(add);
-    return dots;
-  }
   for (const info of found.slice(0, 7)) {
     const dot = el('span', 'tag-dot' + (info.manual ? '' : ' weak'));
     dot.style.setProperty('--tag-color', info.tag.color);
@@ -1676,35 +1659,6 @@ function renderTagFilter() {
   els.tagFilter.replaceChildren(fragment);
   if (current && state.tags.some((tag) => tag.id === current)) els.tagFilter.value = current;
   else { state.tagFilter = ''; els.tagFilter.value = ''; }
-}
-
-function makeTagChip(tag, items) {
-  const modes = items.map((item) => tagModeOf(item.id, tag.id));
-  const hasManual = modes.includes('manual');
-  const hasAny = hasManual || modes.includes('weak');
-  const button = el('button', 'tag-chip' + (hasAny ? ' on' : '') + (hasAny && !hasManual ? ' weak' : ''));
-  button.type = 'button';
-  button.style.setProperty('--tag-color', tag.color);
-  button.title = hasAny ? '再次点击取消标签' : '给这些媒体打上标签';
-  button.append(document.createTextNode(tag.name));
-  if (hasManual) button.append(el('span', 'tag-check', '✓'));
-  button.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const all = items.length > 0 && items.every((item) => tagModeOf(item.id, tag.id) === 'manual');
-    toggleTagForItems(items, tag, !all);
-  });
-  return button;
-}
-
-function renderTagChips(container, items, emptyText) {
-  if (!container) return;
-  container.replaceChildren();
-  if (!state.tags.length) {
-    container.append(el('span', 'tag-empty', emptyText || '还没有标签，先去管理标签里创建'));
-    return;
-  }
-  for (const tag of state.tags) container.append(makeTagChip(tag, items));
 }
 
 async function toggleTagForItems(items, tag, value) {
@@ -1733,7 +1687,7 @@ function refreshTagViews() {
     if (!frame || !entry) continue;
     const oldDots = frame.querySelector('.card-tag-dots');
     if (oldDots) oldDots.remove();
-    const dots = renderCardTagDots(entry.items, card, entry);
+    const dots = renderCardTagDots(entry.items);
     if (dots) frame.append(dots);
   }
   if (els.tagsDialog && els.tagsDialog.open) {
@@ -1742,7 +1696,6 @@ function refreshTagViews() {
   }
   if (tagPopover && !tagPopover.hidden && tagPopoverEntry) {
     renderTagDock(tagPopoverEntry);
-    if (tagPopover.classList.contains('expanded') && els.tagDockAll) els.tagDockAll.hidden = false;
     requestAnimationFrame(positionTagDock);
   }
   if (player.isOpen) player.renderTags();
@@ -1759,27 +1712,31 @@ function ensureTagPopover() {
 
 function renderTagDock(entry) {
   if (!tagPopover || !tagPopoverList) return;
-  const assigned = els.tagDockAssigned;
-  if (assigned) {
-    assigned.replaceChildren();
-    const found = tagsOfItems(entry.items);
-    if (!found.length) assigned.append(el('span', 'tag-dock-empty', '未打标签'));
-    for (const info of found) {
-      const row = el('button', 'tag-dock-item' + (info.manual ? '' : ' weak'));
-      row.type = 'button';
-      const dot = el('span', 'tag-dot' + (info.manual ? '' : ' weak'));
-      dot.style.setProperty('--tag-color', info.tag.color);
-      row.append(dot, el('span', 'tag-dock-name', info.tag.name));
-      row.title = info.manual ? '点击移除这个标签' : '弱标签：点击确认并转为手动标签';
-      row.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        toggleTagForItems(entry.items, info.tag, !info.manual);
-      });
-      assigned.append(row);
-    }
+  const found = tagsOfItems(entry.items);
+  const modeById = new Map(found.map((info) => [info.tag.id, info.manual ? 'manual' : 'weak']));
+  const rank = (mode) => (mode === 'manual' ? 0 : mode === 'weak' ? 1 : 2);
+  tagPopoverList.replaceChildren();
+  if (!state.tags.length) {
+    tagPopoverList.append(el('span', 'tag-dock-empty', '还没有标签'));
+    return;
   }
-  renderTagChips(tagPopoverList, entry.items);
+  const ordered = state.tags.slice().sort((a, b) => (rank(modeById.get(a.id) || 'none') - rank(modeById.get(b.id) || 'none')));
+  for (const tag of ordered) {
+    const mode = modeById.get(tag.id) || 'none';
+    const row = el('button', 'tag-dock-row ' + mode);
+    row.type = 'button';
+    row.style.setProperty('--tag-color', tag.color);
+    const dot = el('span', 'tag-dot' + (mode === 'manual' ? '' : ' weak'));
+    dot.style.setProperty('--tag-color', tag.color);
+    row.append(dot, el('span', 'tag-dock-name', tag.name));
+    row.title = mode === 'manual' ? '点击移除这个标签' : mode === 'weak' ? '弱标签：点击确认并转为手动标签' : '点击打上标签';
+    row.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTagForItems(entry.items, tag, mode !== 'manual');
+    });
+    tagPopoverList.append(row);
+  }
 }
 
 function positionTagDock() {
@@ -1800,33 +1757,22 @@ function positionTagDock() {
   tagPopover.style.top = Math.round(top) + 'px';
 }
 
-function expandTagDock() {
-  if (!tagPopover || tagPopover.hidden) return;
-  if (els.tagDockAll) els.tagDockAll.hidden = false;
-  tagPopover.classList.add('expanded');
-  requestAnimationFrame(positionTagDock);
-}
-
 function scheduleTagPopover(card, entry) {
   ensureTagPopover();
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
-  if (!tagPopover || !state.tags.length) return;
-  if (!tagsOfItems(entry.items).length) return;
-  tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 260);
+  if (!tagPopover) return;
+  tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 80);
 }
 
-function openTagPopover(card, entry, options = {}) {
+function openTagPopover(card, entry) {
   ensureTagPopover();
   if (!tagPopover || !card || !card.isConnected || state.drag) return;
-  if (!options.force && !tagsOfItems(entry.items).length) return;
   if (tagPopoverCard && tagPopoverCard !== card) tagPopoverCard.classList.remove('tag-dots-out');
   tagPopoverEntry = entry;
   tagPopoverCard = card;
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
   renderTagDock(entry);
-  tagPopover.classList.remove('expanded');
-  if (els.tagDockAll) els.tagDockAll.hidden = true;
   tagPopover.hidden = false;
   card.classList.add('tag-dots-out');
   positionTagDock();
@@ -1842,11 +1788,7 @@ function closeTagPopover(delay = 0) {
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
   const hide = () => {
-    if (tagPopover) {
-      tagPopover.hidden = true;
-      tagPopover.classList.remove('expanded');
-    }
-    if (els.tagDockAll) els.tagDockAll.hidden = true;
+    if (tagPopover) tagPopover.hidden = true;
     if (tagPopoverCard) tagPopoverCard.classList.remove('tag-dots-out');
     tagPopoverEntry = null;
     tagPopoverCard = null;
@@ -2974,7 +2916,7 @@ function createCard(entry, index) {
   }
   info.append(sub);
   frame.append(info);
-  const tagDots = renderCardTagDots(entry.items, card, entry);
+  const tagDots = renderCardTagDots(entry.items);
   if (tagDots) frame.append(tagDots);
   card.append(frame);
 
