@@ -134,6 +134,10 @@
           <option value="duration">时长最长</option>
           <option value="random">随机排序</option>
         </select>
+        <div class="density layout-switch" id="layoutButtons" title="排列方式">
+          <button data-layout="grid" class="active" title="方格排列"><svg class="icon"><use href="#i-grid"></use></svg></button>
+          <button data-layout="flow" title="按图片比例排列"><svg class="icon"><use href="#i-list"></use></svg></button>
+        </div>
         <div class="density" id="densityButtons" title="卡片大小">
           <button data-size="small" title="小卡片"><svg class="icon"><use href="#i-grid"></use></svg></button>
           <button data-size="medium" class="active" title="中卡片"><svg class="icon"><use href="#i-grid"></use></svg></button>
@@ -200,7 +204,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.13.3</span>
+        <span id="versionLabel" class="version">v0.13.4</span>
       </div>
     </footer>
   </div>
@@ -508,6 +512,12 @@
               <option value="small">小</option>
               <option value="medium">中</option>
               <option value="large">大</option>
+            </select>
+          </label>
+          <label class="field"><span>排列方式</span>
+            <select id="settingGridLayout" class="select">
+              <option value="grid">方格</option>
+              <option value="flow">按图片比例</option>
             </select>
           </label>
           <label class="field"><span>主题</span>

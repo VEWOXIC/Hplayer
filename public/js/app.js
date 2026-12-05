@@ -14,6 +14,7 @@ const DEFAULT_SETTINGS = {
   volume: 0.75,
   speed: 1,
   gridSize: 'medium',
+  gridLayout: 'grid',
   theme: 'dark',
   watchFolder: true,
   showBlocked: false,
@@ -141,6 +142,11 @@ let tagPopoverList = null;
 let tagPopoverEntry = null;
 let tagPopoverTimer = 0;
 let tagPopoverCloseTimer = 0;
+let hoverStage = null;
+let hoverStageCard = null;
+let hoverStageHideTimer = 0;
+let cardDetail = null;
+let cardDetailEntry = null;
 
 const player = new Player({
   onSetting: (key, value) => setSetting(key, value, { quiet: true }),
@@ -195,7 +201,7 @@ function cacheEls() {
     'searchInput', 'searchAiBtn', 'searchSuggest', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
     'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn', 'privacyBtn',
     'typeChips', 'sortSelect',
-    'densityButtons', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
+    'densityButtons', 'layoutButtons', 'settingGridLayout', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
     'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress',
@@ -206,6 +212,7 @@ function cacheEls() {
     'randomType', 'randomDuration', 'randomRecency', 'randomAffinity', 'randomStrength', 'randomStrengthValue',
     'randomLikedOnly', 'randomStackMode', 'settingGridSize', 'settingTheme', 'settingWatchFolder',
     'settingShowBlocked', 'settingPrivacy', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
+    'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
     'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList', 'tagPopoverManage',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
@@ -434,6 +441,11 @@ function bindUi() {
     if (!button) return;
     setSetting('gridSize', button.getAttribute('data-size'));
   });
+  els.layoutButtons.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-layout]');
+    if (!button) return;
+    setSetting('gridLayout', button.getAttribute('data-layout'));
+  });
 
   els.mergeBtn.addEventListener('click', () => mergeSelected());
   els.clearSelectionBtn.addEventListener('click', () => clearSelection());
@@ -471,6 +483,7 @@ function bindUi() {
   els.settingVolume.addEventListener('input', () => setSetting('volume', clamp(Number(els.settingVolume.value) || 0, 0, 1), { quiet: true }));
   els.settingAutoplay.addEventListener('change', () => setSetting('autoplay', els.settingAutoplay.checked));
   els.settingGridSize.addEventListener('change', () => setSetting('gridSize', els.settingGridSize.value));
+  els.settingGridLayout.addEventListener('change', () => setSetting('gridLayout', els.settingGridLayout.value));
   els.settingTheme.addEventListener('change', () => setSetting('theme', els.settingTheme.value));
   els.settingWatchFolder.addEventListener('change', () => setSetting('watchFolder', els.settingWatchFolder.checked));
   els.settingShowBlocked.addEventListener('change', () => setSetting('showBlocked', els.settingShowBlocked.checked));
@@ -499,6 +512,13 @@ function bindUi() {
   ensureDragUi();
   bindBlankDrop();
   document.addEventListener('keydown', handleGlobalKey);
+  document.addEventListener('pointerdown', (event) => {
+    if (!cardDetail || cardDetail.hidden) return;
+    if (event.target.closest('#cardDetailPopover') || event.target.closest('.card-detail-btn')) return;
+    closeCardDetail();
+  });
+  window.addEventListener('resize', relayoutFlow);
+  window.addEventListener('scroll', () => { if (cardDetail && !cardDetail.hidden) closeCardDetail(); }, true);
 }
 
 function handleGlobalKey(event) {
@@ -506,6 +526,7 @@ function handleGlobalKey(event) {
     if (player.handleKey(event)) event.preventDefault();
     return;
   }
+  if (event.key === 'Escape' && cardDetail && !cardDetail.hidden) { event.preventDefault(); closeCardDetail(); return; }
   if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(0); return; }
   if (event.key === 'Escape') {
     const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog].find((dialog) => dialog && dialog.open);
@@ -622,6 +643,7 @@ function syncSettingsUi() {
   els.randomLikedOnly.checked = !!s.random.likedOnly;
   els.randomStackMode.value = s.random.stackMode || 'group';
   els.settingGridSize.value = s.gridSize || 'medium';
+  els.settingGridLayout.value = s.gridLayout === 'flow' ? 'flow' : 'grid';
   els.settingTheme.value = s.theme || 'dark';
   els.settingWatchFolder.checked = !!s.watchFolder;
   els.settingShowBlocked.checked = !!s.showBlocked;
@@ -631,8 +653,12 @@ function syncSettingsUi() {
   els.showBlockedBtn.classList.toggle('active', !!s.showBlocked);
   els.showBlockedBtn.title = s.showBlocked ? '隐藏屏蔽媒体' : '显示屏蔽媒体';
   els.grid.dataset.size = s.gridSize || 'medium';
+  els.grid.dataset.layout = s.gridLayout === 'flow' ? 'flow' : 'grid';
   $$('#densityButtons [data-size]').forEach((button) => {
     button.classList.toggle('active', button.getAttribute('data-size') === s.gridSize);
+  });
+  $$('#layoutButtons [data-layout]').forEach((button) => {
+    button.classList.toggle('active', button.getAttribute('data-layout') === (s.gridLayout === 'flow' ? 'flow' : 'grid'));
   });
   els.versionLabel.textContent = 'v' + state.version;
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: s.showBlocked });
@@ -1363,6 +1389,9 @@ function updateFilters() {
   $$('#densityButtons [data-size]').forEach((button) => {
     button.classList.toggle('active', button.getAttribute('data-size') === state.settings.gridSize);
   });
+  $$('#layoutButtons [data-layout]').forEach((button) => {
+    button.classList.toggle('active', button.getAttribute('data-layout') === (state.settings.gridLayout === 'flow' ? 'flow' : 'grid'));
+  });
   els.showBlockedBtn.classList.toggle('active', !!state.settings.showBlocked);
   els.organizeBtn.classList.toggle('active', state.selectMode);
 }
@@ -1457,11 +1486,15 @@ function recordOpen(item) {
 }
 
 function renderGrid() {
+  if (hoverStageCard) collapseHoverPreview(hoverStageCard);
+  if (cardDetail && !cardDetail.hidden) closeCardDetail();
   if (thumbObserver) thumbObserver.disconnect();
   els.grid.replaceChildren();
   state.rendered = 0;
   els.loadingMore.hidden = true;
   els.grid.dataset.size = state.settings.gridSize;
+  els.grid.dataset.layout = state.settings.gridLayout === 'flow' ? 'flow' : 'grid';
+  els.grid.style.height = '';
   if (!state.entries.length) return;
   renderMore();
   setupThumbObserver();
@@ -1479,8 +1512,48 @@ function renderMore() {
   els.grid.append(fragment);
   state.rendered = end;
   setupThumbObserver();
+  if (els.grid.dataset.layout === 'flow') layoutFlowGrid();
   els.loadingMore.hidden = end >= state.entries.length;
 }
+
+const FLOW_CARD_MIN = { small: 148, medium: 206, large: 292 };
+const FLOW_GAP = { small: 13, medium: 18, large: 22 };
+
+function layoutFlowGrid() {
+  const grid = els.grid;
+  if (!grid) return;
+  const cards = $$('.card', grid);
+  if (!cards.length) { grid.style.height = ''; return; }
+  const cs = getComputedStyle(grid);
+  const padL = parseFloat(cs.paddingLeft) || 0;
+  const padR = parseFloat(cs.paddingRight) || 0;
+  const padT = parseFloat(cs.paddingTop) || 0;
+  const padB = parseFloat(cs.paddingBottom) || 0;
+  const size = state.settings.gridSize || 'medium';
+  const gap = FLOW_GAP[size] || 18;
+  const minW = FLOW_CARD_MIN[size] || 206;
+  const contentW = Math.max(120, grid.clientWidth - padL - padR);
+  const cols = Math.max(1, Math.floor((contentW + gap) / (minW + gap)));
+  const colW = (contentW - gap * (cols - 1)) / cols;
+  const heights = new Array(cols).fill(0);
+  for (const card of cards) {
+    const aspect = card._aspect > 0 ? card._aspect : 1.08;
+    const h = Math.max(64, Math.round(colW / aspect));
+    let col = 0;
+    for (let i = 1; i < cols; i += 1) if (heights[i] < heights[col]) col = i;
+    card.style.width = Math.round(colW) + 'px';
+    card.style.height = h + 'px';
+    card.style.left = Math.round(padL + col * (colW + gap)) + 'px';
+    card.style.top = Math.round(padT + heights[col]) + 'px';
+    heights[col] += h + gap;
+  }
+  const maxH = Math.max(...heights) - gap;
+  grid.style.height = Math.round(padT + maxH + padB) + 'px';
+}
+
+const relayoutFlow = debounce(() => {
+  if (els.grid && els.grid.dataset.layout === 'flow') layoutFlowGrid();
+}, 120);
 
 function setupObservers() {
   sentinelObserver = new IntersectionObserver((entries) => {
@@ -1649,6 +1722,7 @@ function openTagPopover(card, entry) {
   ensureTagPopover();
   if (!tagPopover || !card || !card.isConnected || state.drag) return;
   tagPopoverEntry = entry;
+  if (cardDetail && !cardDetail.hidden) closeCardDetail();
   renderTagChips(tagPopoverList, entry.items);
   tagPopover.hidden = false;
   const rect = card.getBoundingClientRect();
@@ -2680,6 +2754,8 @@ function createCard(entry, index) {
   card.dataset.key = entry.key;
   card.style.setProperty('--delay', Math.min(index, 14) * 18 + 'ms');
   card._entry = entry;
+  const ratioItem = isStack ? entry.cover : item;
+  card._aspect = ratioItem && ratioItem.width > 0 && ratioItem.height > 0 ? ratioItem.width / ratioItem.height : 1.08;
   card.setAttribute('aria-label', isStack ? '分组 ' + entry.name : entry.name);
   if (state.likes[item.id]) card.classList.add('is-liked');
   if (state.blocks[item.id]) card.classList.add('is-blocked');
@@ -2749,6 +2825,12 @@ function createCard(entry, index) {
     expand.addEventListener('click', (event) => { event.stopPropagation(); openStackModal(entry); });
     hoverbar.append(expand);
   }
+  const detailBtn = el('button', 'hover-chip card-detail-btn');
+  detailBtn.type = 'button';
+  detailBtn.title = '更多信息';
+  detailBtn.append(icon('info'));
+  detailBtn.addEventListener('click', (event) => { event.stopPropagation(); openCardDetail(card, entry); });
+  hoverbar.append(detailBtn);
   const reveal = el('button', 'hover-chip');
   reveal.type = 'button';
   reveal.title = '在资源管理器中显示';
@@ -2883,6 +2965,122 @@ function hydrateCard(card) {
   });
 }
 
+function ensureHoverStage() {
+  if (hoverStage) return hoverStage;
+  hoverStage = el('div', 'hover-stage');
+  hoverStage.hidden = true;
+  document.body.append(hoverStage);
+  return hoverStage;
+}
+
+function expandHoverPreview(card, entry) {
+  if (!card || !card.isConnected || state.drag) return;
+  closeTagPopover(0);
+  if (cardDetail && !cardDetail.hidden) closeCardDetail();
+  const preview = card._preview;
+  if (!preview || !preview.isConnected) return;
+  if (hoverStageCard && hoverStageCard !== card) collapseHoverPreview(hoverStageCard);
+  const item = entry.cover;
+  const rect = card.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  let aspect = card._aspect > 0 ? card._aspect : 1.08;
+  if (preview.tagName === 'VIDEO' && preview.videoWidth && preview.videoHeight) {
+    aspect = preview.videoWidth / preview.videoHeight;
+  }
+  let width = clamp(rect.width * 2.45, 380, vw * 0.72);
+  let height = width / aspect;
+  const maxHeight = vh * 0.78;
+  if (height > maxHeight) { height = maxHeight; width = height * aspect; }
+  if (width > vw - 32) { width = vw - 32; height = width / aspect; }
+  const left = clamp(rect.left + rect.width / 2 - width / 2, 16, Math.max(16, vw - width - 16));
+  const top = clamp(rect.top + rect.height / 2 - height / 2, 72, Math.max(72, vh - height - 40));
+
+  const stage = ensureHoverStage();
+  clearTimeout(hoverStageHideTimer);
+  stage.hidden = false;
+  stage.classList.remove('open', 'is-muted');
+  stage.replaceChildren();
+  if (preview.tagName === 'VIDEO') {
+    try { preview.pause(); } catch (err) { /* ignore */ }
+  }
+
+  const media = document.createElement(preview.tagName === 'VIDEO' ? 'video' : 'img');
+  media.className = 'hover-stage-media';
+  media.src = mediaUrl(item);
+  media.alt = '';
+  if (media.tagName === 'VIDEO') {
+    media.loop = true;
+    media.playsInline = true;
+    media.preload = 'auto';
+    media.muted = false;
+    media.defaultMuted = false;
+    const volume = clamp(Number(state.settings.volume) || 0, 0, 1);
+    media.volume = volume;
+    const startAt = preview.currentTime || 0;
+    media.addEventListener('loadedmetadata', () => {
+      try { media.currentTime = startAt; } catch (err) { /* ignore */ }
+      const attempt = media.play();
+      if (attempt && attempt.catch) {
+        attempt.catch(() => {
+          media.muted = true;
+          stage.classList.add('is-muted');
+          const retry = media.play();
+          if (retry && retry.catch) retry.catch(() => {});
+        });
+      }
+    }, { once: true });
+  }
+  stage.append(media);
+
+  stage.style.transition = 'none';
+  stage.style.left = Math.round(rect.left) + 'px';
+  stage.style.top = Math.round(rect.top) + 'px';
+  stage.style.width = Math.round(rect.width) + 'px';
+  stage.style.height = Math.round(rect.height) + 'px';
+  stage.style.opacity = '0';
+  void stage.offsetWidth;
+  stage.style.transition = '';
+  hoverStageCard = card;
+  card.classList.add('preview-zoomed');
+  card.classList.add('privacy-revealed');
+  requestAnimationFrame(() => {
+    if (hoverStageCard !== card) return;
+    stage.style.left = Math.round(left) + 'px';
+    stage.style.top = Math.round(top) + 'px';
+    stage.style.width = Math.round(width) + 'px';
+    stage.style.height = Math.round(height) + 'px';
+    stage.style.opacity = '';
+    stage.classList.add('open');
+  });
+}
+
+function collapseHoverPreview(card) {
+  if (!hoverStage || hoverStageCard !== card) return;
+  const stage = hoverStage;
+  hoverStageCard = null;
+  card.classList.remove('preview-zoomed');
+  const media = stage.firstElementChild;
+  if (media && media.tagName === 'VIDEO') { try { media.pause(); } catch (err) { /* ignore */ } }
+  if (card.isConnected) {
+    const rect = card.getBoundingClientRect();
+    stage.style.left = Math.round(rect.left) + 'px';
+    stage.style.top = Math.round(rect.top) + 'px';
+    stage.style.width = Math.round(rect.width) + 'px';
+    stage.style.height = Math.round(rect.height) + 'px';
+  }
+  stage.classList.remove('open');
+  stage.style.opacity = '0';
+  clearTimeout(hoverStageHideTimer);
+  hoverStageHideTimer = setTimeout(() => {
+    if (hoverStageCard) return;
+    stage.hidden = true;
+    stage.replaceChildren();
+    stage.classList.remove('is-muted');
+    stage.style.cssText = '';
+  }, 240);
+}
+
 function startHoverPreview(card, entry) {
   if (!card || !card.isConnected) return;
   stopHoverPreview(card);
@@ -2900,8 +3098,17 @@ function startHoverPreview(card, entry) {
     video.playsInline = true;
     video.preload = 'auto';
     video.addEventListener('loadeddata', () => { video.classList.add('ready'); if (play) play.classList.add('playing'); });
-    video.addEventListener('playing', () => card.classList.add('privacy-revealed'), { once: true });
-    video.addEventListener('error', () => { video.remove(); if (play) play.classList.remove('playing'); card.classList.remove('privacy-revealed'); });
+    video.addEventListener('playing', () => {
+      card.classList.add('privacy-revealed');
+      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry), 2000);
+    }, { once: true });
+    video.addEventListener('error', () => {
+      clearTimeout(card._zoomTimer);
+      card._zoomTimer = 0;
+      video.remove();
+      if (play) play.classList.remove('playing');
+      card.classList.remove('privacy-revealed');
+    });
     media.append(video);
     card._preview = video;
     card.classList.add('previewing');
@@ -2914,7 +3121,11 @@ function startHoverPreview(card, entry) {
     gif.className = 'card-preview';
     gif.alt = '';
     gif.src = mediaUrl(item);
-    gif.addEventListener('load', () => { gif.classList.add('ready'); card.classList.add('privacy-revealed'); });
+    gif.addEventListener('load', () => {
+      gif.classList.add('ready');
+      card.classList.add('privacy-revealed');
+      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry), 2000);
+    });
     gif.addEventListener('error', () => gif.remove());
     media.append(gif);
     card._preview = gif;
@@ -2927,6 +3138,9 @@ function startHoverPreview(card, entry) {
 
 function stopHoverPreview(card) {
   if (!card) return;
+  clearTimeout(card._zoomTimer);
+  card._zoomTimer = 0;
+  collapseHoverPreview(card);
   card.classList.remove('previewing', 'privacy-revealed');
   const play = card.querySelector('.card-play');
   if (play) play.classList.remove('playing');
@@ -2938,6 +3152,86 @@ function stopHoverPreview(card) {
     try { preview.pause(); preview.removeAttribute('src'); preview.load(); } catch (err) { /* ignore */ }
   }
   setTimeout(() => { if (preview.parentNode) preview.remove(); }, 180);
+}
+
+function ensureCardDetail() {
+  if (cardDetail) return;
+  const root = el('div', 'card-detail');
+  root.id = 'cardDetailPopover';
+  root.hidden = true;
+  const head = el('div', 'card-detail-head');
+  const title = el('strong', '', '');
+  title.id = 'cardDetailTitle';
+  const close = el('button', 'card-detail-close');
+  close.type = 'button';
+  close.title = '关闭';
+  close.append(icon('close'));
+  close.addEventListener('click', closeCardDetail);
+  head.append(title, close);
+  const body = el('dl', 'card-detail-body');
+  body.id = 'cardDetailBody';
+  const actions = el('div', 'card-detail-actions');
+  const reveal = el('button', 'btn btn-ghost btn-sm');
+  reveal.type = 'button';
+  reveal.append(icon('folder'), document.createTextNode('在文件夹中显示'));
+  reveal.addEventListener('click', () => { if (cardDetailEntry) revealItem(cardDetailEntry.cover); });
+  actions.append(reveal);
+  root.append(head, body, actions);
+  document.body.append(root);
+  cardDetail = root;
+}
+
+function closeCardDetail() {
+  if (cardDetail) cardDetail.hidden = true;
+  cardDetailEntry = null;
+}
+
+function openCardDetail(card, entry) {
+  ensureCardDetail();
+  closeTagPopover(0);
+  cardDetailEntry = entry;
+  const cover = entry.cover;
+  const isStack = entry.type === 'stack';
+  const title = cardDetail.querySelector('.card-detail-head strong');
+  title.textContent = isStack ? entry.name : cover.name;
+  const body = cardDetail.querySelector('.card-detail-body');
+  body.replaceChildren();
+  const rows = [];
+  if (isStack) {
+    const images = entry.items.filter((item) => item.kind === 'image').length;
+    const videos = entry.items.length - images;
+    const bytes = entry.items.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+    rows.push(['类型', '分组 · ' + entry.items.length + ' 项']);
+    rows.push(['包含', images + ' 张图片 · ' + videos + ' 个视频']);
+    rows.push(['时间', formatDate(entry.time) + ' · ' + formatRelative(entry.time)]);
+    rows.push(['总大小', formatBytes(bytes)]);
+  } else {
+    const ext = String(cover.ext || '').toUpperCase();
+    rows.push(['类型', cover.kind === 'image' ? '图片 · ' + ext : '视频 · ' + ext + (cover.playable === false ? '（不支持播放）' : '')]);
+    if (cover.width && cover.height) rows.push(['尺寸', cover.width + ' × ' + cover.height]);
+    if (cover.kind === 'video') rows.push(['时长', formatDuration(cover.duration) || '未知']);
+    rows.push(['大小', formatBytes(cover.size)]);
+    rows.push(['时间', formatDate(itemTime(cover)) + ' · ' + formatRelative(itemTime(cover))]);
+    const stat = state.mediaStats[cover.id] || {};
+    rows.push(['观看', '播放 ' + (stat.plays || 0) + ' · 主动打开 ' + (stat.opens || 0) + ' · 跳过 ' + (stat.skips || 0)]);
+  }
+  const found = tagsOfItems(entry.items);
+  rows.push(['标签', found.length ? found.map((info) => info.tag.name + (info.manual ? '' : '（弱）')).join('、') : '未打标签']);
+  rows.push(['位置', isStack ? (entry.items[0] ? entry.items[0].path : '') : cover.path]);
+  for (const [label, value] of rows) {
+    const row = el('div', 'card-detail-row');
+    row.append(el('dt', '', label), el('dd', '', value));
+    body.append(row);
+  }
+  cardDetail.hidden = false;
+  const rect = card.getBoundingClientRect();
+  const width = cardDetail.offsetWidth || 320;
+  const height = cardDetail.offsetHeight || 240;
+  let left = clamp(rect.left, 12, Math.max(12, window.innerWidth - width - 12));
+  let top = rect.bottom + 10;
+  if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 10);
+  cardDetail.style.left = Math.round(left) + 'px';
+  cardDetail.style.top = Math.round(top) + 'px';
 }
 
 function openEntry(entry) {
@@ -3079,6 +3373,12 @@ async function setSetting(path, value, options = {}) {
     els.settingGridSize.value = value;
     $$('#densityButtons [data-size]').forEach((button) => button.classList.toggle('active', button.getAttribute('data-size') === value));
   }
+  if (path === 'gridLayout') {
+    const layout = value === 'flow' ? 'flow' : 'grid';
+    els.grid.dataset.layout = layout;
+    if (els.settingGridLayout) els.settingGridLayout.value = layout;
+    $$('#layoutButtons [data-layout]').forEach((button) => button.classList.toggle('active', button.getAttribute('data-layout') === layout));
+  }
   if (path === 'privacyMode') {
     applyPrivacyMode(!!value);
     toast(value ? '隐私模式已开启：只有悬停时才显示画面' : '隐私模式已关闭');
@@ -3104,7 +3404,7 @@ async function setSetting(path, value, options = {}) {
     els.randomStrengthValue.textContent = Math.round(Number(value) * 100) + '%';
   }
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
-  if (path === 'showBlocked' || path === 'gridSize') renderAll({ resetScroll: false });
+  if (path === 'showBlocked' || path === 'gridSize' || path === 'gridLayout') renderAll({ resetScroll: false });
   if (path === 'watchFolder') updateWatchStatus();
   if (!options.quiet) updateStatus();
   queueSettingsSave(path, value);

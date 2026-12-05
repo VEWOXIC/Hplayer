@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.13.3';
+const VERSION = '0.13.4';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -89,6 +89,7 @@ const DEFAULT_SETTINGS = {
   muted: false,
   volume: 0.75,
   gridSize: 'medium',
+  gridLayout: 'grid',
   theme: 'dark',
   watchFolder: true,
   showBlocked: false,
@@ -348,6 +349,7 @@ function normalizeState(raw) {
   merged.settings.random = deepMerge({ ...DEFAULT_RANDOM }, merged.settings.random || {});
   merged.settings.ai = deepMerge({ ...DEFAULT_SETTINGS.ai }, merged.settings.ai || {});
   merged.settings.privacyMode = !!merged.settings.privacyMode;
+  merged.settings.gridLayout = merged.settings.gridLayout === 'flow' ? 'flow' : 'grid';
   merged.settings.ai.enabled = !!merged.settings.ai.enabled;
   merged.settings.ai.indexImages = merged.settings.ai.indexImages !== false;
   merged.settings.ai.indexVideos = merged.settings.ai.indexVideos !== false;
@@ -2814,6 +2816,7 @@ async function handleApi(req, res, pathname, url) {
     if (!['group', 'all'].includes(state.settings.random.stackMode)) state.settings.random.stackMode = 'group';
     if (!['dark', 'light'].includes(state.settings.theme)) state.settings.theme = 'dark';
     state.settings.privacyMode = !!state.settings.privacyMode;
+    state.settings.gridLayout = state.settings.gridLayout === 'flow' ? 'flow' : 'grid';
     await saveState();
     if (beforeWatch !== state.settings.watchFolder) {
       if (state.settings.watchFolder) { unwatchableSources.clear(); setupWatchers(); }

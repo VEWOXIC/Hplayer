@@ -16,9 +16,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HolyPlayer")]
 [assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
 [assembly: AssemblyProduct("HolyPlayer")]
-[assembly: AssemblyVersion("0.13.3.0")]
-[assembly: AssemblyFileVersion("0.13.3.0")]
-[assembly: AssemblyInformationalVersion("0.13.3")]
+[assembly: AssemblyVersion("0.13.4.0")]
+[assembly: AssemblyFileVersion("0.13.4.0")]
+[assembly: AssemblyInformationalVersion("0.13.4")]
 
 namespace HolyPlayer
 {
@@ -153,7 +153,11 @@ namespace HolyPlayer
                     "HolyPlayer", "WebView2");
                 Directory.CreateDirectory(userData);
 
-                var env = await CoreWebView2Environment.CreateAsync(null, userData, null);
+                var options = new CoreWebView2EnvironmentOptions
+                {
+                    AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required"
+                };
+                var env = await CoreWebView2Environment.CreateAsync(null, userData, options);
                 await _web.EnsureCoreWebView2Async(env);
 
                 _web.CoreWebView2.Settings.AreDevToolsEnabled = false;
