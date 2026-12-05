@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-const SERVER_VERSION = PKG.version || '0.13.2';
+const SERVER_VERSION = PKG.version || '0.13.3';
 const PROTOCOL_VERSION = '2024-11-05';
 const PORT_START = 43110;
 const PORT_END = 43119;

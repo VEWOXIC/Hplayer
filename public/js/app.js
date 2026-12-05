@@ -597,7 +597,7 @@ function applyPrivacyMode(value, options = {}) {
   try { localStorage.setItem('holyplayer.privacy-mode', on ? '1' : '0'); } catch (err) { /* ignore */ }
   if (els.privacyBtn) {
     els.privacyBtn.classList.toggle('active', on);
-    els.privacyBtn.title = on ? '隐私模式已开启：悬停激活播放时才显示' : '隐私模式：模糊所有缩略图，悬停播放时才显示';
+    els.privacyBtn.title = on ? '隐私模式已开启：悬停时才显示' : '隐私模式：模糊所有缩略图，悬停时才显示';
   }
   if (els.settingPrivacy) els.settingPrivacy.checked = on;
   if (on) {
@@ -2841,10 +2841,10 @@ function createCard(entry, index) {
   card.addEventListener('mouseenter', () => {
     scheduleTagPopover(card, entry);
     if (isStack) {
+      if (entry.cover && entry.cover.kind === 'image') card.classList.add('privacy-revealed');
       scheduleStackPopover(card, entry);
       return;
     }
-    if (item.kind !== 'video' && String(item.ext || '').toLowerCase() !== 'gif') return;
     clearTimeout(hoverTimer);
     const delay = clamp(Number(state.settings.hoverDelay) || 0, 0, 2000);
     hoverTimer = setTimeout(() => startHoverPreview(card, entry), delay);
@@ -2919,7 +2919,10 @@ function startHoverPreview(card, entry) {
     media.append(gif);
     card._preview = gif;
     card.classList.add('previewing');
+    return;
   }
+  // Images cannot "play", so hovering the card itself is the reveal gesture.
+  card.classList.add('privacy-revealed');
 }
 
 function stopHoverPreview(card) {
@@ -3078,7 +3081,7 @@ async function setSetting(path, value, options = {}) {
   }
   if (path === 'privacyMode') {
     applyPrivacyMode(!!value);
-    toast(value ? '隐私模式已开启：只有悬停播放时才显示画面' : '隐私模式已关闭');
+    toast(value ? '隐私模式已开启：只有悬停时才显示画面' : '隐私模式已关闭');
   }
   if (path === 'showBlocked') {
     els.settingShowBlocked.checked = !!value;
