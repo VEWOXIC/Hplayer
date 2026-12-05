@@ -309,7 +309,7 @@ function bindUi() {
   els.tagPopover.addEventListener('mouseleave', () => {
     scheduleCloseTagPopover();
     const card = tagPopoverCard;
-    if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 120);
+    if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 80);
   });
   els.createTagBtn.addEventListener('click', () => createTag());
   els.newTagName.addEventListener('keydown', (event) => {
@@ -1779,10 +1779,10 @@ function openTagPopover(card, entry) {
   positionTagDock();
 }
 
-function scheduleCloseTagPopover() {
+function scheduleCloseTagPopover(delay = 80) {
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
-  tagPopoverCloseTimer = setTimeout(() => closeTagPopover(), 260);
+  tagPopoverCloseTimer = setTimeout(() => closeTagPopover(), delay);
 }
 
 function closeTagPopover(delay = 0) {
@@ -2991,7 +2991,7 @@ function createCard(entry, index) {
     if (toDock) {
       clearTimeout(tagPopoverCloseTimer);
     } else {
-      scheduleCloseTagPopover();
+      scheduleCloseTagPopover(card.classList.contains('preview-zoomed') ? 90 : 60);
       stopHoverPreview(card);
     }
     if (isStack) scheduleCloseStackPopover();
