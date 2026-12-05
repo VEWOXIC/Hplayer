@@ -142,6 +142,7 @@ let tagPopover = null;
 let tagPopoverList = null;
 let tagPopoverEntry = null;
 let tagPopoverCard = null;
+let tagPopoverDialog = null;
 let tagPopoverTimer = 0;
 let tagPopoverCloseTimer = 0;
 let tagDockExpanded = false;
@@ -1621,8 +1622,13 @@ function tagModeOf(itemId, tagId) {
   return map && map[tagId] ? map[tagId] : '';
 }
 
+// A Stack speaks for the group: only tags shared by every member are shown on
+// the Stack card. Individual members may still keep their own extra tags; those
+// appear when the child itself is opened or tagged.
 function tagsOfItems(items) {
+  if (!items || !items.length) return [];
   const ids = items.map((item) => item.id);
+  const total = ids.length;
   const out = [];
   for (const tag of state.tags) {
     let manual = 0;
@@ -1632,7 +1638,8 @@ function tagsOfItems(items) {
       if (mode === 'manual') manual += 1;
       else if (mode === 'weak') weak += 1;
     }
-    if (manual || weak) out.push({ tag, manual, weak, total: ids.length });
+    if (manual === total) out.push({ tag, manual: total, weak: 0, total });
+    else if (manual + weak === total) out.push({ tag, manual: 0, weak: total, total });
   }
   return out;
 }
@@ -1679,11 +1686,34 @@ async function toggleTagForItems(items, tag, value) {
   if (!items || !items.length || !tag) return;
   tagDockInputActive = false;
   const ids = [...new Set(items.map((item) => item.id))];
+  const enabled = !!value;
+  const before = JSON.parse(JSON.stringify(state.itemTags || {}));
+  const dockCard = tagPopoverCard;
+  const dockEntry = tagPopoverEntry;
+  for (const id of ids) {
+    if (enabled) {
+      if (!state.itemTags[id]) state.itemTags[id] = {};
+      state.itemTags[id][tag.id] = 'manual';
+    } else if (state.itemTags[id]) {
+      delete state.itemTags[id][tag.id];
+      if (!Object.keys(state.itemTags[id]).length) delete state.itemTags[id];
+    }
+  }
+  refreshTagViews();
   try {
-    const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: !!value } });
+    const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: enabled } });
     applyTagsPayload(result);
   } catch (err) {
+    state.itemTags = before;
+    refreshTagViews();
     toast(err.message || '无法更新标签', { type: 'error' });
+    return;
+  }
+  const dockTarget = tagPopoverEntry || dockEntry || (dockCard && dockCard._entry);
+  if (dockTarget && tagPopover && !tagPopover.hidden) {
+    tagPopoverEntry = dockTarget;
+    renderTagDock(dockTarget, tagDockExpanded);
+    requestAnimationFrame(positionTagDock);
   }
 }
 
@@ -1705,12 +1735,18 @@ function refreshTagViews() {
     const dots = renderCardTagDots(entry.items);
     if (dots) frame.append(dots);
   }
+  for (const button of $$('.stack-item-tag', els.grid)) {
+    const item = state.itemMap.get(button.dataset.id);
+    if (item) updateStackItemTagButton(button, item);
+  }
   if (els.tagsDialog && els.tagsDialog.open) {
     renderTagList();
     updateTagFeatureCount();
   }
-  if (tagPopover && !tagPopover.hidden && tagPopoverEntry) {
-    renderTagDock(tagPopoverEntry, tagDockExpanded);
+  const dockEntry = tagPopoverEntry || (tagPopoverCard && tagPopoverCard.isConnected ? tagPopoverCard._entry : null);
+  if (tagPopover && !tagPopover.hidden && dockEntry) {
+    tagPopoverEntry = dockEntry;
+    renderTagDock(dockEntry, tagDockExpanded);
     requestAnimationFrame(positionTagDock);
   }
   if (player.isOpen) player.renderTags();
@@ -1877,6 +1913,17 @@ function openTagPopover(card, entry) {
   tagPopoverEntry = entry;
   tagPopoverCard = card;
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
+  // A <dialog> lives in the top layer, so a body-level dock would be painted
+  // behind its backdrop. Move the dock into the dialog while it is open.
+  const dialogHost = card.closest('dialog[open]');
+  if (dialogHost) {
+    if (tagPopover.parentElement !== dialogHost) dialogHost.append(tagPopover);
+    dialogHost.classList.add('has-tag-dock');
+    tagPopoverDialog = dialogHost;
+  } else if (tagPopover.parentElement !== document.body) {
+    document.body.append(tagPopover);
+    tagPopoverDialog = null;
+  }
   tagDockExpanded = false;
   tagDockInputActive = false;
   renderTagDock(entry, false);
@@ -1895,8 +1942,13 @@ function closeTagPopover(delay = 0) {
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
   const hide = () => {
-    if (tagPopover) tagPopover.hidden = true;
+    if (tagPopover) {
+      tagPopover.hidden = true;
+      if (tagPopover.parentElement !== document.body) document.body.append(tagPopover);
+    }
+    if (tagPopoverDialog) tagPopoverDialog.classList.remove('has-tag-dock');
     if (tagPopoverCard) tagPopoverCard.classList.remove('tag-dots-out');
+    tagPopoverDialog = null;
     tagPopoverEntry = null;
     tagPopoverCard = null;
     tagDockExpanded = false;
@@ -3156,13 +3208,12 @@ function ensureHoverStage() {
   return hoverStage;
 }
 
-function expandHoverPreview(card, entry) {
+function expandHoverPreview(card, entry, item = entry.cover) {
   if (!card || !card.isConnected || state.drag) return;
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
   const preview = card._preview;
   if (!preview || !preview.isConnected) return;
   if (hoverStageCard && hoverStageCard !== card) collapseHoverPreview(hoverStageCard);
-  const item = entry.cover;
   const rect = card.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
@@ -3170,15 +3221,31 @@ function expandHoverPreview(card, entry) {
   if (preview.tagName === 'VIDEO' && preview.videoWidth && preview.videoHeight) {
     aspect = preview.videoWidth / preview.videoHeight;
   }
-  let width = clamp(rect.width * 2.45, 380, vw * 0.72);
-  let height = width / aspect;
+  // Stack items can live inside a top-layer <dialog>; move the stage there so it
+  // is not painted behind the dialog backdrop. The dialog temporarily allows
+  // overflow so the enlarged stage can extend past the dialog box.
+  const dialogHost = card.closest('dialog[open]');
+  const stageHost = dialogHost || document.body;
+  if (dialogHost) dialogHost.classList.add('has-hover-stage');
+  const maxWidth = vw * 0.72;
   const maxHeight = vh * 0.78;
+  let width = clamp(rect.width * 2.45, 380, maxWidth);
+  let height = width / aspect;
   if (height > maxHeight) { height = maxHeight; width = height * aspect; }
-  if (width > vw - 32) { width = vw - 32; height = width / aspect; }
-  const left = clamp(rect.left + rect.width / 2 - width / 2, 16, Math.max(16, vw - width - 16));
-  const top = clamp(rect.top + rect.height / 2 - height / 2, 72, Math.max(72, vh - height - 40));
+  if (width > maxWidth) { width = maxWidth; height = width / aspect; }
+  const boundLeft = 16;
+  const boundRight = vw - 16;
+  const boundTop = 72;
+  const boundBottom = vh - 40;
+  const left = clamp(rect.left + rect.width / 2 - width / 2, boundLeft, Math.max(boundLeft, boundRight - width));
+  const top = clamp(rect.top + rect.height / 2 - height / 2, boundTop, Math.max(boundTop, boundBottom - height));
 
   const stage = ensureHoverStage();
+  if (stage.parentNode !== stageHost) {
+    const oldHost = stage.parentNode && stage.parentNode.closest ? stage.parentNode.closest('dialog') : null;
+    if (oldHost) oldHost.classList.remove('has-hover-stage');
+    stageHost.append(stage);
+  }
   clearTimeout(hoverStageHideTimer);
   stage.hidden = false;
   stage.classList.remove('open', 'is-muted', 'is-privacy-muted');
@@ -3256,20 +3323,23 @@ function collapseHoverPreview(card) {
     stage.replaceChildren();
     stage.classList.remove('is-muted', 'is-privacy-muted');
     stage.style.cssText = '';
+    const hostDialog = stage.parentElement && stage.parentElement.closest ? stage.parentElement.closest('dialog') : null;
+    if (hostDialog) hostDialog.classList.remove('has-hover-stage');
   }, 100);
 }
 
-function startHoverPreview(card, entry) {
+function startHoverPreview(card, entry, item = entry.cover) {
   if (!card || !card.isConnected) return;
   stopHoverPreview(card);
-  const item = entry.cover;
-  const media = card.querySelector('.card-media');
+  const isStackItem = card.classList.contains('stack-item');
+  const media = isStackItem ? card : card.querySelector('.card-media');
   const play = card.querySelector('.card-play');
   if (!media) return;
+  const previewClass = isStackItem ? 'stack-item-preview' : 'card-preview';
   if (item.kind === 'video') {
     if (item.playable === false) return;
     const video = document.createElement('video');
-    video.className = 'card-preview';
+    video.className = previewClass;
     video.src = mediaUrl(item);
     video.muted = true;
     video.loop = true;
@@ -3278,7 +3348,7 @@ function startHoverPreview(card, entry) {
     video.addEventListener('loadeddata', () => { video.classList.add('ready'); if (play) play.classList.add('playing'); });
     video.addEventListener('playing', () => {
       card.classList.add('privacy-revealed');
-      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry), 2000);
+      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
     }, { once: true });
     video.addEventListener('error', () => {
       clearTimeout(card._zoomTimer);
@@ -3296,13 +3366,13 @@ function startHoverPreview(card, entry) {
   }
   if (String(item.ext || '').toLowerCase() === 'gif') {
     const gif = document.createElement('img');
-    gif.className = 'card-preview';
+    gif.className = previewClass;
     gif.alt = '';
     gif.src = mediaUrl(item);
     gif.addEventListener('load', () => {
       gif.classList.add('ready');
       card.classList.add('privacy-revealed');
-      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry), 2000);
+      if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
     });
     gif.addEventListener('error', () => gif.remove());
     media.append(gif);
@@ -3311,11 +3381,11 @@ function startHoverPreview(card, entry) {
     return;
   }
   // Images reveal on hover; after the same dwell time they open the large stage.
-  const image = card.querySelector('.card-thumb');
+  const image = isStackItem ? card.querySelector('.stack-item-thumb') : card.querySelector('.card-thumb');
   if (image) {
     card._preview = image;
     card.classList.add('privacy-revealed');
-    if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry), 2000);
+    if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry, item), 2000);
   }
 }
 
@@ -3330,12 +3400,17 @@ function stopHoverPreview(card) {
   const preview = card._preview;
   if (!preview) return;
   card._preview = null;
-  if (preview.classList.contains('card-thumb')) return;
+  if (preview.classList.contains('card-thumb') || preview.classList.contains('stack-item-thumb')) return;
   preview.classList.remove('ready');
   if (preview.tagName === 'VIDEO') {
     try { preview.pause(); preview.removeAttribute('src'); preview.load(); } catch (err) { /* ignore */ }
   }
   setTimeout(() => { if (preview.parentNode) preview.remove(); }, 180);
+}
+
+function stopStackPreviews(root) {
+  if (!root) return;
+  root.querySelectorAll('.stack-item').forEach((cell) => stopHoverPreview(cell));
 }
 
 function ensureCardDetail() {
@@ -3400,7 +3475,7 @@ function openCardDetail(card, entry) {
     rows.push(['观看', '播放 ' + (stat.plays || 0) + ' · 主动打开 ' + (stat.opens || 0) + ' · 跳过 ' + (stat.skips || 0)]);
   }
   const found = tagsOfItems(entry.items);
-  rows.push(['标签', found.length ? found.map((info) => info.tag.name + (info.manual ? '' : '（弱）')).join('、') : '未打标签']);
+  rows.push([isStack ? '共有标签' : '标签', found.length ? found.map((info) => info.tag.name + (info.manual ? '' : '（弱）')).join('、') : '未打标签']);
   rows.push(['位置', isStack ? (entry.items[0] ? entry.items[0].path : '') : cover.path]);
   for (const [label, value] of rows) {
     const row = el('div', 'card-detail-row');
@@ -3772,6 +3847,10 @@ function ensureStackDialog() {
   };
   stackRefs.close.addEventListener('click', () => stackDialog.close());
   stackDialog.addEventListener('click', (event) => { if (event.target === stackDialog) stackDialog.close(); });
+  stackDialog.addEventListener('close', () => {
+    if (tagPopoverCard && stackDialog.contains(tagPopoverCard)) closeTagPopover(0);
+    stopStackPreviews(stackDialog);
+  });
   stackRefs.play.addEventListener('click', () => {
     const entry = state.currentStackEntry;
     if (!entry) return;
@@ -3807,6 +3886,17 @@ function findStackEntry(stackId) {
   return state.entries.find((entry) => entry.type === 'stack' && entry.stack.id === stackId) || null;
 }
 
+function updateStackItemTagButton(button, item) {
+  if (!button) return;
+  const found = tagsOfItems([item]);
+  button.classList.toggle('has-tags', found.length > 0);
+  const first = found[0];
+  button.style.setProperty('--tag-color', first ? first.tag.color : '#7c9cff');
+  button.title = found.length
+    ? '标签：' + found.map((info) => info.tag.name + (info.manual ? '' : '（弱）')).join('、') + ' · 点击编辑'
+    : '给这个子项打标签';
+}
+
 function createStackItem(item, entry, compact) {
   const cell = el('div', 'stack-item' + (compact ? ' is-compact' : ''));
   cell.tabIndex = 0;
@@ -3816,8 +3906,10 @@ function createStackItem(item, entry, compact) {
   cell.setAttribute('aria-label', item.name);
   cell.title = item.name + ' · 拖动到其他卡片归组，拖到空白处移出分组';
   if (entry.stack.coverId === item.id) cell.classList.add('is-cover');
+  cell._aspect = item.width > 0 && item.height > 0 ? item.width / item.height : 1;
 
   const img = document.createElement('img');
+  img.className = 'stack-item-thumb';
   img.alt = '';
   img.loading = 'eager';
   img.decoding = 'async';
@@ -3852,7 +3944,26 @@ function createStackItem(item, entry, compact) {
   like.addEventListener('click', (event) => { event.stopPropagation(); toggleLike(item); like.classList.toggle('liked', !!state.likes[item.id]); });
   cell.append(like);
 
+  const itemEntry = {
+    type: 'item', key: 'item:' + item.id, item, items: [item], cover: item,
+    time: itemTime(item), name: item.name, size: item.size || 0, duration: item.duration || 0
+  };
+  cell._entry = itemEntry;
+  const tagBtn = el('button', 'stack-item-tag');
+  tagBtn.type = 'button';
+  tagBtn.dataset.id = item.id;
+  tagBtn.append(icon('tag'));
+  updateStackItemTagButton(tagBtn, item);
+  tagBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    stopHoverPreview(cell);
+    openTagPopover(cell, itemEntry);
+  });
+  cell.append(tagBtn);
+
   const play = () => {
+    stopHoverPreview(cell);
     const index = Math.max(0, entry.items.findIndex((member) => member.id === item.id));
     if (stackDialog && stackDialog.open) stackDialog.close();
     closeStackPopover(0);
@@ -3863,7 +3974,10 @@ function createStackItem(item, entry, compact) {
   cell.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); play(); }
   });
+  cell.addEventListener('mouseenter', () => startHoverPreview(cell, entry, item));
+  cell.addEventListener('mouseleave', () => stopHoverPreview(cell));
   cell.addEventListener('dragstart', (event) => {
+    stopHoverPreview(cell);
     beginItemDrag(event, { ids: [item.id], fromStackId: entry.stack.id, label: item.name });
   });
   cell.addEventListener('dragend', endItemDrag);
@@ -4010,6 +4124,8 @@ function closeStackPopover() {
   clearTimeout(stackPopoverTimer);
   clearTimeout(stackPopoverCloseTimer);
   if (!stackPopover) return;
+  if (tagPopoverCard && stackPopover.contains(tagPopoverCard)) closeTagPopover(0);
+  stopStackPreviews(stackPopover);
   stackPopover.classList.remove('open');
   stackPopover.hidden = true;
   stackPopoverEntry = null;
