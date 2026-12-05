@@ -97,7 +97,7 @@ const state = {
   aiStatus: null,
   aiWarming: false,
   aiWarmedAt: 0,
-  aiIndicatorTimer: 0,
+  aiModelStatusTimer: 0,
   aiInstalling: false,
   aiInstallTimer: 0,
   aiJob: null,
@@ -213,6 +213,7 @@ function cacheEls() {
     'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn', 'privacyBtn',
     'typeChips', 'sortSelect',
     'densityButtons', 'layoutButtons', 'settingGridLayout', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
+    'aiModelStatus', 'aiModelLabel', 'aiModelIconUse',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
     'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress', 'sourcesImportBtn',
@@ -232,7 +233,7 @@ function cacheEls() {
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
     'extensionInstallBtn',
-    'aiBtn', 'aiIndicator', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
+    'aiBtn', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
     'aiInstallLog', 'aiIndexCount', 'aiIndexBtn', 'aiReindexBtn', 'aiCancelIndexBtn', 'aiProgress', 'aiBarFill',
     'aiProgressText', 'aiSearchInput', 'aiSearchBtn', 'aiSearchResults', 'aiMapBtn',
     'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
@@ -292,13 +293,13 @@ function bindUi() {
   els.privacyBtn.addEventListener('click', () => setSetting('privacyMode', !state.settings.privacyMode));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
   els.aiBtn.addEventListener('click', () => openAiDialog());
-  if (els.aiIndicator) els.aiIndicator.addEventListener('click', () => openAiDialog());
   els.aiEnableBtn.addEventListener('click', () => toggleAiEnabled(true));
   els.aiInstallBtn.addEventListener('click', () => installAi());
   els.aiIndexBtn.addEventListener('click', () => startAiIndex(false));
   els.aiReindexBtn.addEventListener('click', () => startAiIndex(true));
   els.aiCancelIndexBtn.addEventListener('click', () => cancelAiIndex());
   els.aiSearchBtn.addEventListener('click', () => runAiSearch());
+  els.aiSearchInput.addEventListener('focus', () => warmAiText());
   els.aiSearchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); runAiSearch(); }
   });
@@ -413,6 +414,7 @@ function bindUi() {
     }, 160);
   });
   els.searchInput.addEventListener('focus', () => {
+    warmAiText();
     if (els.searchInput.value.trim()) renderSearchSuggest(els.searchInput.value.trim());
   });
   els.searchInput.addEventListener('blur', () => {
@@ -559,9 +561,6 @@ function bindUi() {
   els.randomLikedOnly.addEventListener('change', () => setSetting('random.likedOnly', els.randomLikedOnly.checked));
   els.randomStackMode.addEventListener('change', () => setSetting('random.stackMode', els.randomStackMode.value));
 
-  window.addEventListener('focus', () => { if (state.ready) warmAiText(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.ready) warmAiText(); });
-
   els.resetGroupsBtn.addEventListener('click', () => resetGroups());
   els.resetStateBtn.addEventListener('click', () => resetMarks());
   els.resetStatsBtn.addEventListener('click', () => resetStats());
@@ -654,8 +653,7 @@ async function init() {
   updateWatchStatus();
   if (state.settings.ai && state.settings.ai.enabled) {
     refreshAiStatus({ quiet: true }).then(() => {
-      startAiIndicatorPoll();
-      warmAiText();
+      startAiModelStatusPoll();
     });
   }
 }
@@ -1319,6 +1317,7 @@ function clearSemanticSearch(options = {}) {
 
 async function runSemanticSearch(query) {
   const text = String(query === undefined ? els.searchInput.value : query).trim();
+  if (text) warmAiText();
   if (!text) { els.searchInput.focus(); return; }
   if (!state.library) { toast('先添加一个媒体源', { type: 'error' }); return; }
   if (!aiEnabled()) {
@@ -2457,51 +2456,60 @@ function aiJobResumable(job) {
   return done > 0 && done < total && (job.status === 'interrupted' || job.status === 'cancelled' || job.status === 'error');
 }
 
-function aiIndicatorJob() {
+function aiModelJob() {
   return state.aiJob || (state.aiStatus && (state.aiStatus.job || state.aiStatus.lastJob)) || null;
 }
 
-function applyAiIndicatorUi() {
-  const button = els.aiIndicator;
-  if (!button) return;
+function applyAiModelStatusUi() {
+  const badge = els.aiModelStatus;
+  if (!badge) return;
   const status = state.aiStatus || null;
   const enabled = aiEnabled() && !!(status && status.installed);
-  button.hidden = !enabled;
-  if (!enabled) {
-    button.className = 'ai-indicator';
-    button.title = 'AI 状态';
-    return;
-  }
+  badge.hidden = !enabled;
+  if (!enabled) return;
+
   const health = (status && status.health) || {};
-  const job = aiIndicatorJob();
+  const job = aiModelJob();
   const jobRunning = !!(job && job.status === 'running');
   const loading = !!(state.aiWarming || health.loading || /^loading_/.test(String(health.mode || '')));
   const full = !!(health.fullLoaded || health.mode === 'full' || jobRunning);
   const text = !!(health.textLoaded || full);
-  button.className = 'ai-indicator'
-    + (text && !full ? ' is-text has-text' : '')
-    + (full ? ' is-full has-text has-full' : '')
-    + (loading ? ' is-loading' : '')
-    + (jobRunning ? ' is-indexing' : '');
-  if (jobRunning && job.total) {
-    const percent = Math.round(clamp((job.done / job.total) * 100, 0, 100));
-    button.title = 'AI 索引中 · ' + percent + '%（' + (job.done || 0) + ' / ' + job.total + '）';
-  } else if (loading) {
-    button.title = health.mode === 'loading_full' ? 'AI 索引模型加载中…' : 'AI 文本塔加载中…';
-  } else if (full) {
-    button.title = 'AI 索引模型已加载（GPU）· 点击打开 AI 面板';
-  } else if (text) {
-    button.title = 'AI 文本塔已加载（CPU）· 搜索即时可用';
-  } else if (status.running) {
-    button.title = 'AI 服务已就绪，模型未加载 · 点击打开 AI 面板';
-  } else {
-    button.title = 'AI 已安装，激活时加载文本塔 · 点击打开 AI 面板';
+  const mode = loading ? 'loading' : full ? 'full' : text ? 'text' : 'cold';
+
+  let label = 'AI 待机';
+  let icon = '#i-ai-idle';
+  let title = status.running ? 'AI 服务已就绪，模型未加载 · 点搜索框时加载' : 'AI 已安装，模型未加载 · 点搜索框时加载';
+  if (mode === 'loading') {
+    const gpu = health.mode === 'loading_full';
+    label = 'AI 加载中';
+    icon = gpu ? '#i-stack' : '#i-sparkles';
+    title = gpu ? '正在加载 GPU 索引模型…' : '正在加载 CPU 文本塔…';
+  } else if (mode === 'full') {
+    label = 'AI GPU';
+    icon = '#i-stack';
+    title = 'GPU 索引模型已加载 · 建库和批量索引可用';
+  } else if (mode === 'text') {
+    label = 'AI CPU';
+    icon = '#i-sparkles';
+    title = 'CPU 文本塔已加载 · 语义搜索即时可用';
   }
+
+  if (jobRunning) {
+    const percent = job.total ? Math.round(clamp((job.done / job.total) * 100, 0, 100)) : 0;
+    label = 'AI GPU ' + percent + '%';
+    icon = '#i-stack';
+    title = 'AI 索引中 · ' + percent + '%（' + (job.done || 0) + ' / ' + job.total + '）';
+  }
+
+  badge.dataset.state = mode;
+  badge.title = title;
+  els.aiModelLabel.textContent = label;
+  els.aiModelIconUse.setAttribute('href', icon);
 }
 
-function startAiIndicatorPoll() {
-  if (state.aiIndicatorTimer) return;
-  state.aiIndicatorTimer = setInterval(() => {
+function startAiModelStatusPoll() {
+  if (state.aiModelStatusTimer) return;
+  state.aiModelStatusTimer = setInterval(() => {
     if (document.hidden) return;
     if (!aiEnabled() || !aiInstalled()) return;
     refreshAiStatus({ quiet: true });
@@ -2518,7 +2526,7 @@ async function warmAiText(options = {}) {
   }
   if (!options.force && state.aiWarmedAt && Date.now() - state.aiWarmedAt < 30000) return null;
   state.aiWarming = true;
-  applyAiIndicatorUi();
+  applyAiModelStatusUi();
   const task = api('/api/ai/warm', { body: { mode: 'text' } })
     .then((data) => {
       if (data && data.status) state.aiStatus = data.status;
@@ -2529,7 +2537,7 @@ async function warmAiText(options = {}) {
     .finally(() => {
       state.aiWarming = false;
       state.aiWarmPromise = null;
-      applyAiIndicatorUi();
+      applyAiModelStatusUi();
     });
   state.aiWarmPromise = task;
   return task;
@@ -2664,7 +2672,7 @@ function applyAiStatusUi() {
     els.aiProgress.hidden = true;
   }
   updateSearchAffordance();
-  applyAiIndicatorUi();
+  applyAiModelStatusUi();
 }
 
 async function refreshAiStatus(options = {}) {
@@ -2912,6 +2920,7 @@ async function runAiSearch() {
 
 async function findSimilar(item) {
   if (!item) return;
+  warmAiText();
   if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
   if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
   openAiDialog();

@@ -41,6 +41,7 @@
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7zM19 14l.9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9z"/></symbol>
+    <symbol id="i-ai-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M8.5 12h7" stroke-dasharray="2 2"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1"/></symbol>
     <symbol id="i-masonry" viewBox="0 0 24 24"><rect x="3" y="3" width="5" height="8" rx="1"/><rect x="3" y="14" width="5" height="7" rx="1"/><rect x="10" y="3" width="5" height="11" rx="1"/><rect x="10" y="17" width="5" height="4" rx="1"/><rect x="17" y="3" width="4" height="6" rx="1"/><rect x="17" y="12" width="4" height="9" rx="1"/></symbol>
@@ -88,10 +89,6 @@
         </button>
         <button id="aiBtn" class="icon-btn" title="AI 语义 (A)">
           <svg class="icon"><use href="#i-sparkles"></use></svg>
-        </button>
-        <button id="aiIndicator" class="ai-indicator" type="button" title="AI 状态" aria-label="AI 状态" hidden>
-          <svg class="icon"><use href="#i-sparkles"></use></svg>
-          <span class="ai-ind-dots" aria-hidden="true"><i data-ai-dot="text"></i><i data-ai-dot="full"></i></span>
         </button>
         <button id="tagsBtn" class="icon-btn" title="标签管理 (T)">
           <svg class="icon"><use href="#i-tag"></use></svg>
@@ -208,6 +205,10 @@
         <span id="scanStatus" class="scan-status"></span>
       </div>
       <div class="status-right">
+        <span id="aiModelStatus" class="ai-model-status" data-state="cold" title="AI 模型状态" hidden>
+          <svg class="icon ai-model-icon" aria-hidden="true"><use id="aiModelIconUse" href="#i-ai-idle"></use></svg>
+          <span id="aiModelLabel">AI 待机</span>
+        </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
         <span id="versionLabel" class="version">v0.16.0</span>
       </div>
