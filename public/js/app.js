@@ -309,7 +309,7 @@ function bindUi() {
   els.tagPopover.addEventListener('mouseleave', () => {
     scheduleCloseTagPopover();
     const card = tagPopoverCard;
-    if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 300);
+    if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 120);
   });
   els.createTagBtn.addEventListener('click', () => createTag());
   els.newTagName.addEventListener('keydown', (event) => {
@@ -529,6 +529,7 @@ function bindUi() {
   window.addEventListener('resize', () => { relayoutFlow(); closeTagPopover(0); });
   window.addEventListener('scroll', () => {
     if (cardDetail && !cardDetail.hidden) closeCardDetail();
+    if (hoverStageCard) stopHoverPreview(hoverStageCard);
     closeTagPopover(0);
   }, true);
 }
@@ -3121,23 +3122,17 @@ function collapseHoverPreview(card) {
   card.classList.remove('preview-zoomed');
   const media = stage.firstElementChild;
   if (media && media.tagName === 'VIDEO') { try { media.pause(); } catch (err) { /* ignore */ } }
-  if (card.isConnected) {
-    const rect = card.getBoundingClientRect();
-    stage.style.left = Math.round(rect.left) + 'px';
-    stage.style.top = Math.round(rect.top) + 'px';
-    stage.style.width = Math.round(rect.width) + 'px';
-    stage.style.height = Math.round(rect.height) + 'px';
-  }
   stage.classList.remove('open');
+  stage.style.transition = 'opacity 0.09s ease';
   stage.style.opacity = '0';
   clearTimeout(hoverStageHideTimer);
   hoverStageHideTimer = setTimeout(() => {
     if (hoverStageCard) return;
     stage.hidden = true;
     stage.replaceChildren();
-    stage.classList.remove('is-muted');
+    stage.classList.remove('is-muted', 'is-privacy-muted');
     stage.style.cssText = '';
-  }, 240);
+  }, 100);
 }
 
 function startHoverPreview(card, entry) {
