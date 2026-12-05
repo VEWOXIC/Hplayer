@@ -43,6 +43,7 @@ const AFFINITY_LABELS = { random: '不参考观看统计', favorite: '常看的�
 const DURATION_RANGES = { short: [0, 15], medium: [15, 60], long: [60, 300], verylong: [300, Infinity] };
 const COMPAT_DISMISS_KEY = 'hplayer.hevc-banner-dismissed';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
+const TAG_FILTER_KEY = 'holyplayer.tag-filter';
 
 const state = {
   version: '0.1',
@@ -57,7 +58,8 @@ const state = {
   mediaStats: {},
   tags: [],
   itemTags: {},
-  tagFilter: '',
+  tagFilterIds: [],
+  tagFilterMode: 'or',
   tagColor: TAG_COLORS[0],
   tagColorCustom: false,
   featureJob: null,
@@ -209,7 +211,8 @@ function cacheEls() {
     'densityButtons', 'layoutButtons', 'settingGridLayout', 'statText', 'scanStatus', 'watchStatus', 'versionLabel', 'selectionBar',
     'selectionCount', 'mergeBtn', 'clearSelectionBtn', 'folderDialog', 'folderPathInput', 'browseFolderBtn',
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
-    'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress',
+    'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress', 'sourcesImportBtn',
+    'leftDockBtn', 'rightDockBtn',
     'importBtn', 'importDialog', 'importUrlInput', 'importSourceSelect', 'importStack', 'importResolveBtn',
     'importPreview', 'importProgress', 'importBarFill', 'importProgressText', 'importCancelBtn', 'importStartBtn',
     'settingsDialog',
@@ -219,7 +222,8 @@ function cacheEls() {
     'settingShowBlocked', 'settingPrivacy', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
     'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
-    'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList',
+    'tagsBtn', 'tagFilterBtn', 'tagFilterHint', 'tagFilterMode', 'tagFilterChips', 'clearTagFilterBtn',
+    'manageTagsBtn', 'tagPopover', 'tagPopoverList',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
@@ -300,10 +304,35 @@ function bindUi() {
   els.aiMapRandomBtn.addEventListener('click', () => playAiMapCluster());
   els.settingAiEnabled.addEventListener('change', () => toggleAiEnabled(els.settingAiEnabled.checked));
   els.aiManageBtn.addEventListener('click', () => { if (els.settingsDialog.open) els.settingsDialog.close(); openAiDialog(); });
-  els.tagFilter.addEventListener('change', () => {
-    state.tagFilter = els.tagFilter.value;
-    renderAll({ resetScroll: true });
+  els.tagFilterBtn.addEventListener('click', () => openTagFilterSidebar());
+  els.clearTagFilterBtn.addEventListener('click', () => clearTagFilter());
+  els.tagFilterMode.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-filter-mode]');
+    if (!button) return;
+    setTagFilterMode(button.getAttribute('data-filter-mode'));
   });
+  els.tagFilterChips.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-tag-id]');
+    if (!button) return;
+    toggleTagFilter(button.getAttribute('data-tag-id'));
+  });
+  els.leftDockBtn.addEventListener('click', () => {
+    if (els.sourcesDialog.open) { els.sourcesDialog.close(); return; }
+    if (els.importDialog.open) { els.importDialog.close(); return; }
+    openSourcesDialog();
+  });
+  els.rightDockBtn.addEventListener('click', () => {
+    if (els.tagsDialog.open) { els.tagsDialog.close(); return; }
+    if (els.aiDialog.open) { els.aiDialog.close(); return; }
+    openTagsDialog();
+  });
+  els.sourcesImportBtn.addEventListener('click', () => openImportDialog());
+  for (const button of $$('[data-left-tab]')) {
+    button.addEventListener('click', () => openLeftSidebarTab(button.getAttribute('data-left-tab')));
+  }
+  for (const button of $$('[data-right-tab]')) {
+    button.addEventListener('click', () => openRightSidebarTab(button.getAttribute('data-right-tab')));
+  }
   els.manageTagsBtn.addEventListener('click', () => openTagsDialog());
   els.tagPopover.addEventListener('mouseenter', () => {
     clearTimeout(tagPopoverCloseTimer);
@@ -556,7 +585,7 @@ function handleGlobalKey(event) {
   if (event.key === 'Escape' && cardDetail && !cardDetail.hidden) { event.preventDefault(); closeCardDetail(); return; }
   if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(0); return; }
   if (event.key === 'Escape') {
-    const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog].find((dialog) => dialog && dialog.open);
+    const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog, els.sourcesDialog, els.importDialog].find((dialog) => dialog && dialog.open);
     if (sideDialog) { event.preventDefault(); sideDialog.close(); return; }
   }
   if (event.key === 'Escape' && document.querySelector('dialog[open]')) return;
@@ -588,6 +617,7 @@ function loadSemanticThreshold() {
 async function init() {
   cacheEls();
   loadSemanticThreshold();
+  loadTagFilter();
   bindUi();
   setupObservers();
   setupSse();
@@ -627,6 +657,7 @@ function applyServerState(serverState) {
   state.mediaStats = serverState.mediaStats && typeof serverState.mediaStats === 'object' ? serverState.mediaStats : {};
   state.tags = Array.isArray(serverState.tags) ? serverState.tags.slice() : [];
   state.itemTags = serverState.itemTags && typeof serverState.itemTags === 'object' ? serverState.itemTags : {};
+  pruneTagFilter();
   state.settings = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), serverState.settings || {});
   state.settings.random = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.random)), (serverState.settings && serverState.settings.random) || {});
   state.settings.ai = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.ai)), (serverState.settings && serverState.settings.ai) || {});
@@ -830,6 +861,83 @@ function matchesStackQuery(item, query) {
   if (!query || !item.stackId) return false;
   const stack = state.stackMap.get(item.stackId);
   return !!stack && String(stack.label || '').toLowerCase().includes(query);
+}
+
+
+function activeTagFilterIds() {
+  const known = new Set(state.tags.map((tag) => tag.id));
+  return state.tagFilterIds.filter((id) => known.has(id));
+}
+
+function tagFilterActive() {
+  return activeTagFilterIds().length > 0;
+}
+
+function itemMatchesTagFilter(item) {
+  const selected = activeTagFilterIds();
+  if (!selected.length) return true;
+  const assigned = state.itemTags[item.id] || {};
+  if (state.tagFilterMode === 'and') return selected.every((id) => !!assigned[id]);
+  return selected.some((id) => !!assigned[id]);
+}
+
+function tagFilterKey() {
+  return state.tagFilterMode + ':' + activeTagFilterIds().join(',');
+}
+
+function loadTagFilter() {
+  try {
+    const raw = localStorage.getItem(TAG_FILTER_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed.ids)) state.tagFilterIds = parsed.ids.filter((id) => typeof id === 'string');
+    if (parsed.mode === 'and' || parsed.mode === 'or') state.tagFilterMode = parsed.mode;
+  } catch (err) { /* ignore */ }
+}
+
+function saveTagFilter() {
+  try {
+    localStorage.setItem(TAG_FILTER_KEY, JSON.stringify({ ids: state.tagFilterIds, mode: state.tagFilterMode }));
+  } catch (err) { /* ignore */ }
+}
+
+function pruneTagFilter() {
+  const known = new Set(state.tags.map((tag) => tag.id));
+  const next = state.tagFilterIds.filter((id) => known.has(id));
+  if (next.length !== state.tagFilterIds.length) {
+    state.tagFilterIds = next;
+    saveTagFilter();
+  }
+}
+
+function toggleTagFilter(id) {
+  if (!id) return;
+  const index = state.tagFilterIds.indexOf(id);
+  if (index >= 0) state.tagFilterIds.splice(index, 1);
+  else state.tagFilterIds.push(id);
+  saveTagFilter();
+  renderAll({ resetScroll: false });
+}
+
+function setTagFilterMode(mode) {
+  state.tagFilterMode = mode === 'and' ? 'and' : 'or';
+  saveTagFilter();
+  renderAll({ resetScroll: false });
+}
+
+function clearTagFilter() {
+  if (!state.tagFilterIds.length) return;
+  state.tagFilterIds = [];
+  saveTagFilter();
+  renderAll({ resetScroll: false });
+}
+
+function openTagFilterSidebar() {
+  openTagsDialog();
+  requestAnimationFrame(() => {
+    const box = document.querySelector('.tag-filter-box');
+    if (box) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
 }
 
 function updateSearchAffordance() {
@@ -1304,7 +1412,7 @@ function buildEntries(options = {}) {
       if (!showBlocked && state.blocks[item.id]) continue;
       if (likedOnly && !state.likes[item.id]) continue;
       if ((type === 'image' || type === 'video') && item.kind !== type) continue;
-      if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) continue;
+      if (!itemMatchesTagFilter(item)) continue;
       seen.add(item.id);
       entries.push({
         type: 'item', key: 'item:' + item.id, item, items: [item], cover: item,
@@ -1320,7 +1428,7 @@ function buildEntries(options = {}) {
     if (!showBlocked && state.blocks[item.id]) return false;
     if (likedOnly && !state.likes[item.id]) return false;
     if ((type === 'image' || type === 'video') && item.kind !== type) return false;
-    if (state.tagFilter && !(state.itemTags[item.id] && state.itemTags[item.id][state.tagFilter])) return false;
+    if (!itemMatchesTagFilter(item)) return false;
     if (!matchesQuery(item, query) && !matchesStackQuery(item, query)) return false;
     return true;
   });
@@ -1672,14 +1780,44 @@ function renderCardTagDots(items) {
 }
 
 function renderTagFilter() {
-  if (!els.tagFilter) return;
-  const current = state.tagFilter;
-  const fragment = document.createDocumentFragment();
-  fragment.append(new Option('全部标签', ''));
-  for (const tag of state.tags) fragment.append(new Option(tag.name, tag.id));
-  els.tagFilter.replaceChildren(fragment);
-  if (current && state.tags.some((tag) => tag.id === current)) els.tagFilter.value = current;
-  else { state.tagFilter = ''; els.tagFilter.value = ''; }
+  pruneTagFilter();
+  if (!els.tagFilterBtn) return;
+  const selected = activeTagFilterIds();
+  const chosen = new Set(selected);
+  const modeLabel = state.tagFilterMode === 'and' ? '交集' : '并集';
+  let label = '全部标签';
+  if (selected.length === 1) {
+    const tag = state.tags.find((item) => item.id === selected[0]);
+    label = tag ? tag.name : '1 个标签';
+  } else if (selected.length > 1) {
+    label = selected.length + ' 个标签 · ' + modeLabel;
+  }
+  els.tagFilterBtn.textContent = label;
+  els.tagFilterBtn.title = selected.length
+    ? '标签筛选：' + label + '（点这里管理）'
+    : '按标签筛选：支持交集或并集';
+  els.tagFilterBtn.classList.toggle('active', selected.length > 0);
+
+  if (els.tagFilterHint) {
+    if (!selected.length) els.tagFilterHint.textContent = '全部媒体';
+    else if (selected.length === 1) els.tagFilterHint.textContent = '已选「' + label + '」';
+    else els.tagFilterHint.textContent = '已选 ' + selected.length + ' 个 · ' + modeLabel;
+  }
+  if (els.clearTagFilterBtn) els.clearTagFilterBtn.disabled = !selected.length;
+  for (const button of $$('#tagFilterMode [data-filter-mode]')) {
+    button.classList.toggle('active', button.getAttribute('data-filter-mode') === state.tagFilterMode);
+  }
+  if (!els.tagFilterChips) return;
+  els.tagFilterChips.replaceChildren();
+  for (const tag of state.tags) {
+    const button = el('button', 'tag-filter-chip' + (chosen.has(tag.id) ? ' on' : ''));
+    button.type = 'button';
+    button.dataset.tagId = tag.id;
+    button.style.setProperty('--tag-color', tag.color || TAG_COLORS[0]);
+    button.append(el('span', 'tag-dot'), el('span', '', tag.name));
+    button.title = chosen.has(tag.id) ? '取消筛选：' + tag.name : '加入筛选：' + tag.name;
+    els.tagFilterChips.append(button);
+  }
 }
 
 async function toggleTagForItems(items, tag, value) {
@@ -1750,9 +1888,9 @@ function refreshTagViews() {
     requestAnimationFrame(positionTagDock);
   }
   if (player.isOpen) player.renderTags();
-  const previousFilter = state.tagFilter;
+  const previousFilterKey = tagFilterKey();
   renderTagFilter();
-  if (state.tagFilter || (previousFilter && !state.tagFilter)) renderAll({ resetScroll: false });
+  if (tagFilterKey() !== previousFilterKey) renderAll({ resetScroll: false });
 }
 
 function ensureTagPopover() {
@@ -1875,6 +2013,18 @@ async function quickAddTag(name, entry) {
   if (created && Array.isArray(created.tags)) result.tags = created.tags;
   applyTagsPayload(result);
   toast('已添加标签：' + tag.name);
+}
+
+function expectedTagDockWidth(entry) {
+  const assigned = entry ? tagsOfItems(entry.items) : [];
+  const tags = assigned.length ? assigned.map((info) => info.tag) : state.tags;
+  let textWidth = 0;
+  for (const tag of tags) {
+    let width = 0;
+    for (const ch of String(tag.name || '')) width += ch.charCodeAt(0) > 255 ? 10.5 : 6;
+    textWidth = Math.max(textWidth, width);
+  }
+  return clamp(Math.round(textWidth + 38), 132, 214);
 }
 
 function positionTagDock() {
@@ -2057,6 +2207,7 @@ async function deleteTag(id) {
 
 function openTagsDialog() {
   closeTagPopover(0);
+  syncRightSidebarTabs('tags');
   if (els.tagsDialog.open) return;
   state.tagColorCustom = false;
   state.tagColor = randomTagColor();
@@ -2068,10 +2219,48 @@ function openTagsDialog() {
 
 function openSideDialog(dialog) {
   if (!dialog) return;
-  for (const other of [els.tagsDialog, els.aiDialog, els.aiTagDialog]) {
+  for (const other of [els.tagsDialog, els.aiDialog, els.aiTagDialog, els.sourcesDialog, els.importDialog]) {
     if (other && other !== dialog && other.open) other.close();
   }
   if (!dialog.open) dialog.show();
+}
+
+function syncLeftSidebarTabs(tab) {
+  for (const button of $$('[data-left-tab]')) {
+    button.classList.toggle('active', button.getAttribute('data-left-tab') === tab);
+  }
+}
+
+function syncRightSidebarTabs(tab) {
+  for (const button of $$('[data-right-tab]')) {
+    button.classList.toggle('active', button.getAttribute('data-right-tab') === tab);
+  }
+}
+
+function openLeftSidebarTab(tab) {
+  if (tab === 'import') {
+    openImportDialog();
+    return;
+  }
+  openSourcesDialog();
+  syncLeftSidebarTabs(tab === 'merge' ? 'merge' : 'sources');
+  if (tab === 'merge') {
+    requestAnimationFrame(() => {
+      const target = document.querySelector('.source-merge');
+      if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+  } else {
+    requestAnimationFrame(() => {
+      const target = els.sourcesDialog && els.sourcesDialog.querySelector('.modal-inner');
+      if (target) target.scrollTop = 0;
+    });
+  }
+}
+
+function openRightSidebarTab(tab) {
+  if (tab === 'ai') openAiDialog();
+  else openTagsDialog();
+  syncRightSidebarTabs(tab === 'ai' ? 'ai' : 'tags');
 }
 
 async function updateTagFeatureCount() {
@@ -2539,6 +2728,7 @@ async function cancelAiIndex() {
 
 function openAiDialog() {
   if (!els.aiDialog) return;
+  syncRightSidebarTabs('ai');
   openSideDialog(els.aiDialog);
   refreshAiStatus({ quiet: true });
   if (state.aiJob && state.aiJob.status === 'running') pollAiJob();
@@ -3136,6 +3326,11 @@ function createCard(entry, index) {
   let hoverTimer = 0;
   const wantsTagDock = (event) => {
     const rect = card.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    // The dock flips to the left when there is no room on the right. Mirror the
+    // trigger zone with it, otherwise the pointer would have to travel far.
+    const opensLeft = rect.right + expectedTagDockWidth(entry) + 8 > vw - 10;
+    if (opensLeft) return event.clientX <= rect.left + rect.width / 3;
     return event.clientX >= rect.left + rect.width * (2 / 3);
   };
   card.addEventListener('mouseenter', (event) => {
@@ -4381,9 +4576,9 @@ function renderImportSources() {
 }
 
 function openImportDialog() {
-  if (els.sourcesDialog.open) els.sourcesDialog.close();
+  syncLeftSidebarTabs('import');
+  openSideDialog(els.importDialog);
   renderImportSources();
-  if (!els.importDialog.open) els.importDialog.showModal();
   els.importUrlInput.focus();
   api('/api/sources').then((data) => {
     if (!data) return;
@@ -4567,7 +4762,8 @@ async function cancelImport() {
 function openSourcesDialog() {
   renderSources();
   syncMergeSelects();
-  if (!els.sourcesDialog.open) els.sourcesDialog.showModal();
+  syncLeftSidebarTabs('sources');
+  openSideDialog(els.sourcesDialog);
   api('/api/sources').then((data) => {
     if (!data) return;
     state.sources = Array.isArray(data.sources) ? data.sources : state.sources;
