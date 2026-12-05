@@ -134,9 +134,12 @@ let stackRefs = null;
 let stackPopover = null;
 let stackPopoverRefs = null;
 let stackPopoverEntry = null;
-let stackPopoverShell = null;
+let stackPopoverSourceCard = null;
+let stackPopoverPinned = false;
+let stackPopoverLayout = null;
 let stackPopoverTimer = 0;
 let stackPopoverCloseTimer = 0;
+let stackPopoverHideTimer = 0;
 let dragHint = null;
 let sse = null;
 let searchTimer = 0;
@@ -601,7 +604,7 @@ function handleGlobalKey(event) {
     return;
   }
   if (event.key === 'Escape' && cardDetail && !cardDetail.hidden) { event.preventDefault(); closeCardDetail(); return; }
-  if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(0); return; }
+  if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(); return; }
   if (event.key === 'Escape') {
     const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog, els.sourcesDialog, els.importDialog].find((dialog) => dialog && dialog.open);
     if (sideDialog) { event.preventDefault(); sideDialog.close(); return; }
@@ -2210,10 +2213,17 @@ function closeTagPopover(delay = 0) {
     tagPopoverCard = null;
     tagDockExpanded = false;
     tagDockInputActive = false;
-    // Closing the dock should not strand the full-screen stack preview open.
-    // Give the pointer a moment to move back into it; entering the shell
-    // clears this timer again.
-    if (stackAnchored && stackPopover && stackPopoverShell && !stackPopoverShell.matches(':hover')) {
+    // Closing the dock should not strand the stack cloud. If the pointer is
+    // still over the source card, a scattered child or the header, keep it.
+    const pointerOnStack = !!(
+      stackPopover && !stackPopover.hidden &&
+      (
+        (stackPopoverRefs && stackPopoverRefs.grid && stackPopoverRefs.grid.querySelector('.stack-item:hover')) ||
+        (stackPopoverRefs && stackPopoverRefs.head && stackPopoverRefs.head.matches(':hover')) ||
+        (stackPopoverSourceCard && stackPopoverSourceCard.matches(':hover'))
+      )
+    );
+    if (stackAnchored && stackPopover && !pointerOnStack) {
       scheduleCloseStackPopover(240);
     }
   };
@@ -3547,6 +3557,7 @@ function createCard(entry, index) {
     return event.clientX >= rect.left + rect.width * (2 / 3);
   };
   card.addEventListener('mouseenter', (event) => {
+    closeSearchSuggest();
     if (wantsTagDock(event)) scheduleTagPopover(card, entry);
     if (isStack) {
       if (entry.cover && entry.cover.kind === 'image') card.classList.add('privacy-revealed');
@@ -4388,7 +4399,12 @@ function createStackItem(item, entry, compact) {
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); play(); }
   });
   cell.addEventListener('mouseenter', () => startHoverPreview(cell, entry, item));
-  cell.addEventListener('mouseleave', () => stopHoverPreview(cell));
+  cell.addEventListener('mouseleave', () => {
+    stopHoverPreview(cell);
+    // A clicked tag button opens the dock without a hover timer. Close it as
+    // soon as the pointer leaves the cell, unless the pointer reached the dock.
+    if (tagPopoverCard === cell) scheduleCloseTagPopover(220);
+  });
   cell.addEventListener('dragstart', (event) => {
     stopHoverPreview(cell);
     beginItemDrag(event, { ids: [item.id], fromStackId: entry.stack.id, label: item.name });
@@ -4448,45 +4464,66 @@ function ensureStackPopover() {
   stackPopover = el('div', 'stack-popover');
   stackPopover.hidden = true;
   stackPopover.setAttribute('role', 'dialog');
-  stackPopover.setAttribute('aria-modal', 'true');
-  stackPopover.setAttribute('aria-label', '分组预览');
+  stackPopover.setAttribute('aria-label', '分组散布预览');
   stackPopover.innerHTML =
     '<div class="stack-pop-shell">' +
-      '<div class="stack-pop-head">' +
+      '<div class="stack-pop-head" id="stackPopHead">' +
         '<div class="stack-pop-title"><span class="eyebrow">STACK</span><strong id="stackPopTitle"></strong><span id="stackPopMeta"></span></div>' +
         '<div class="stack-pop-actions">' +
+          '<button id="stackPopPin" class="stack-pop-pin" type="button" title="固定散布视图">点击固定</button>' +
           '<button id="stackPopPlay" class="btn btn-primary btn-sm" type="button">播放整组</button>' +
           '<button id="stackPopManage" class="btn btn-ghost btn-sm" type="button">管理</button>' +
-          '<button id="stackPopClose" class="stack-pop-close" type="button" aria-label="关闭分组预览" title="关闭 (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>' +
+          '<button id="stackPopClose" class="stack-pop-close" type="button" aria-label="收拢分组" title="收拢 (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>' +
         '</div>' +
       '</div>' +
       '<div id="stackPopGrid" class="stack-pop-grid"></div>' +
-      '<div class="stack-pop-tip">悬停播放 · 拖到其他卡片归组 · 拖到空白处移出 · 点缩略图左上角设封面 · Esc 关闭</div>' +
     '</div>';
   document.body.append(stackPopover);
   stackPopoverRefs = {
     title: document.getElementById('stackPopTitle'),
     meta: document.getElementById('stackPopMeta'),
     grid: document.getElementById('stackPopGrid'),
+    head: document.getElementById('stackPopHead'),
+    pin: document.getElementById('stackPopPin'),
     play: document.getElementById('stackPopPlay'),
     manage: document.getElementById('stackPopManage'),
     close: document.getElementById('stackPopClose')
   };
-  stackPopoverShell = stackPopover.querySelector('.stack-pop-shell');
-  stackPopoverShell.addEventListener('mouseenter', () => {
-    clearTimeout(stackPopoverCloseTimer);
-    clearTimeout(stackPopoverTimer);
+  const keepOpen = () => clearTimeout(stackPopoverCloseTimer);
+  stackPopoverRefs.grid.addEventListener('mouseover', (event) => {
+    if (event.target.closest('.stack-item')) keepOpen();
   });
-  stackPopoverShell.addEventListener('mouseleave', () => scheduleCloseStackPopover());
-  stackPopover.addEventListener('pointerdown', (event) => {
-    if (event.target === stackPopover) closeStackPopover(0);
-  });
-  // The overlay is modal: wheel over the blurred backdrop should not scroll the
-  // card wall underneath. The item grid keeps its own scroll for big stacks.
-  stackPopover.addEventListener('wheel', (event) => {
-    if (event.target.closest('.stack-pop-grid')) return;
-    event.preventDefault();
-  }, { passive: false });
+  stackPopoverRefs.head.addEventListener('mouseenter', keepOpen);
+  stackPopoverRefs.head.addEventListener('mouseleave', () => scheduleCloseStackPopover());
+  // A local scatter preview has no modal backdrop. Track the pointer against the
+  // scattered cards instead of closing as soon as it leaves the source card.
+  document.addEventListener('pointermove', (event) => {
+    if (!stackPopover || stackPopover.hidden || stackPopoverPinned) return;
+    if (pointInStackZone(event.clientX, event.clientY)) {
+      clearTimeout(stackPopoverCloseTimer);
+      return;
+    }
+    scheduleCloseStackPopover(320);
+  }, { passive: true });
+  // First click on the source stack pins the scatter; when pinned, a second
+  // click surfaces the stack's normal open action. Outside clicks still pass
+  // through, so another card or the player can take over normally.
+  document.addEventListener('click', (event) => {
+    if (!stackPopover || stackPopover.hidden || !stackPopoverSourceCard) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (target.closest('#tagPopover') || target.closest('.stack-popover')) return;
+    if (stackPopoverSourceCard.contains(target)) {
+      if (target.closest('button, a, input, textarea, select')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (stackPopoverPinned) closeStackPopover();
+      else pinStackPopover();
+      return;
+    }
+    if (!stackPopoverPinned) closeStackPopover();
+  }, true);
+  stackPopoverRefs.pin.addEventListener('click', () => pinStackPopover());
   stackPopoverRefs.play.addEventListener('click', () => {
     const entry = stackPopoverEntry;
     if (!entry) return;
@@ -4499,7 +4536,7 @@ function ensureStackPopover() {
     closeStackPopover(0);
     openStackModal(entry);
   });
-  stackPopoverRefs.close.addEventListener('click', () => closeStackPopover(0));
+  stackPopoverRefs.close.addEventListener('click', () => closeStackPopover());
   window.addEventListener('resize', () => closeStackPopover(0));
   document.getElementById('main').addEventListener('scroll', () => {
     if (stackTagDockOpen()) return;
@@ -4507,29 +4544,178 @@ function ensureStackPopover() {
   }, { passive: true });
 }
 
-function positionStackPopover(card, entry) {
-  if (!stackPopover) return;
-  const count = entry && Array.isArray(entry.items) ? entry.items.length : 1;
-  const narrow = window.innerWidth <= 760;
-  const cols = narrow ? Math.min(2, count) :
-    count <= 2 ? count : count === 3 ? 3 : count === 4 ? 2 :
-    count <= 6 ? 3 : count <= 8 ? 4 : count <= 10 ? 5 :
-    count <= 12 ? 4 : count <= 15 ? 5 : 6;
-  // Keep a balanced grid instead of letting flexbox produce a lonely last card
-  // (six items used to become a 5 + 1 row). Width is derived from the actual
-  // viewport so columns still fit at 1366px and below.
-  const available = narrow ? window.innerWidth - 48 : Math.min(window.innerWidth - 96, 1500) - 36;
+function stackPreviewCardWidth(count, vw, vh) {
+  let width = count <= 2 ? 194 : count <= 4 ? 176 : count <= 8 ? 156 : 132;
+  if (vw < 1180) width *= 0.92;
+  if (vh < 760) width *= 0.9;
+  return Math.round(clamp(width, 104, 208));
+}
+
+function buildStackPreviewLayout(card, entry) {
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  const main = document.getElementById('main');
+  const mainRect = main ? main.getBoundingClientRect() : null;
+  const safe = {
+    left: 12,
+    right: vw - 12,
+    top: Math.max(10, (mainRect ? mainRect.top : 0) + 6),
+    bottom: Math.min(vh - 12, (mainRect ? mainRect.bottom : vh) - 8)
+  };
+  const src = card.getBoundingClientRect();
+  const count = Math.max(1, entry.items.length);
+  const width = Math.min(stackPreviewCardWidth(count, vw, vh), vw - 40, vh - 40);
+  const sourceRect = { left: src.left, top: src.top, right: src.right, bottom: src.bottom };
+  let cols = count <= 2 ? 2 : count <= 4 ? 2 : count <= 9 ? 3 : 4;
+  const gap = count > 8 ? 12 : 14;
+  const headH = 39;
+  const headGap = 10;
+  const gridSize = (n, w, c) => ({
+    width: c * w + (c - 1) * gap,
+    height: Math.ceil(n / c) * w + (Math.ceil(n / c) - 1) * gap
+  });
+  let g = gridSize(count, width, cols);
+  // If a compact 4-column cloud is too tall for the visible content, add a
+  // column instead of letting it run under the footer.
+  const safeH = safe.bottom - safe.top;
+  const safeW = safe.right - safe.left;
+  if (g.height > safeH - headH - headGap - 16 && cols < 6) {
+    while (cols < 6) {
+      cols += 1;
+      g = gridSize(count, width, cols);
+      if (g.height <= safeH - headH - headGap - 16) break;
+    }
+  }
+  const fit = g.width <= safeW && g.height <= safeH - headH - headGap - 16;
+  const clampLeft = (left) => clamp(left, safe.left, Math.max(safe.left, safe.right - g.width));
+  const clampTop = (top) => clamp(top, safe.top + headH + headGap, Math.max(safe.top + headH + headGap, safe.bottom - g.height));
+  const sides = [];
+  // Prefer opening into the larger free area beside the source card.
+  const rightRoom = safe.right - (src.right + 18);
+  const leftRoom = (src.left - 18) - safe.left;
+  const belowRoom = safe.bottom - (src.bottom + 18);
+  const aboveRoom = (src.top - 18) - (safe.top + headH + headGap);
+  if (fit && rightRoom >= g.width) sides.push('right');
+  if (fit && belowRoom >= g.height) sides.push('below');
+  if (fit && leftRoom >= g.width) sides.push('left');
+  if (fit && aboveRoom >= g.height) sides.push('above');
+  let anchor = 'right';
+  let left = clampLeft(src.right + 18);
+  let top = clampTop(src.top);
+  if (sides.length) {
+    anchor = sides[0];
+  }
+  if (anchor === 'below') {
+    left = clampLeft(src.left);
+    // Leave room for the pill between the source card and the grid.
+    top = clamp(src.bottom + headH + 26, safe.top + headH + headGap, Math.max(safe.top + headH + headGap, safe.bottom - g.height));
+  } else if (anchor === 'left') {
+    left = clampLeft(src.left - 18 - g.width);
+    top = clampTop(src.top);
+  } else if (anchor === 'above') {
+    left = clampLeft(src.left);
+    top = clamp(src.top - 18 - g.height, safe.top + headH + headGap, Math.max(safe.top + headH + headGap, safe.bottom - g.height));
+  }
+  // Fallback for a tiny window: center a narrower cloud in the content area.
+  if (!sides.length) {
+    cols = Math.max(1, Math.min(cols, Math.floor((safeW + gap) / (width + gap))));
+    g = gridSize(count, width, cols);
+    left = clampLeft(safe.left + (safeW - g.width) / 2);
+    top = clamp(safe.top + headH + headGap, safe.top + headH + headGap, Math.max(safe.top + headH + headGap, safe.bottom - g.height));
+    anchor = 'fallback';
+  }
+  const positions = [];
   const rows = Math.ceil(count / cols);
-  const availableH = Math.max(240, window.innerHeight - 180);
-  const cap = narrow ? Math.min(Math.floor(window.innerWidth * 0.42), 280) :
-    cols <= 2 ? 288 : cols <= 4 ? 244 : cols <= 5 ? 214 : 191;
-  const gap = narrow ? 16 : 30;
-  const byWidth = Math.floor((available - gap * (cols - 1)) / cols);
-  const byHeight = Math.floor((availableH - gap * (rows - 1)) / rows);
-  const width = Math.max(96, Math.min(cap, byWidth, byHeight));
-  stackPopover.style.setProperty('--stack-card-w', width + 'px');
-  stackPopover.style.setProperty('--stack-cols', cols);
-  stackPopover.hidden = false;
+  for (let i = 0; i < count; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    positions.push({
+      x: left + col * (width + gap),
+      y: top + row * (width + gap)
+    });
+  }
+  const usedCols = Math.min(cols, count);
+  const usedRows = rows;
+  const bounds = {
+    left,
+    top,
+    right: left + usedCols * width + (usedCols - 1) * gap,
+    bottom: top + usedRows * width + (usedRows - 1) * gap
+  };
+  return {
+    width,
+    cols,
+    gap,
+    positions,
+    sourceRect,
+    sourceCenter: { x: src.left + src.width / 2, y: src.top + src.height / 2 },
+    clusterCenter: { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 },
+    bounds,
+    safe,
+    anchor
+  };
+}
+
+function pointInStackZone(x, y) {
+  if (!stackPopover || stackPopover.hidden) return false;
+  const rects = [];
+  if (stackPopoverSourceCard && stackPopoverSourceCard.isConnected) {
+    rects.push(stackPopoverSourceCard.getBoundingClientRect());
+  }
+  if (stackPopoverRefs && stackPopoverRefs.grid) {
+    for (const item of stackPopoverRefs.grid.children) rects.push(item.getBoundingClientRect());
+  }
+  if (stackPopoverRefs && stackPopoverRefs.head) rects.push(stackPopoverRefs.head.getBoundingClientRect());
+  if (tagPopover && !tagPopover.hidden && tagPopoverCard && stackPopover.contains(tagPopoverCard)) {
+    rects.push(tagPopover.getBoundingClientRect());
+  }
+  if (!rects.length) return false;
+  const pad = 24;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  rects.forEach((rect) => {
+    minX = Math.min(minX, rect.left);
+    minY = Math.min(minY, rect.top);
+    maxX = Math.max(maxX, rect.right);
+    maxY = Math.max(maxY, rect.bottom);
+  });
+  return x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad;
+}
+
+function positionStackHead() {
+  if (!stackPopoverRefs || !stackPopoverRefs.head || !stackPopoverLayout) return;
+  const head = stackPopoverRefs.head;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const layout = stackPopoverLayout;
+  const headW = head.offsetWidth || 260;
+  const headH = head.offsetHeight || 39;
+  const gap = 8;
+  let left = clamp(layout.bounds.left, 12, Math.max(12, vw - headW - 12));
+  let top = layout.bounds.top - headH - gap;
+  if (top < layout.safe.top) {
+    // Put the pill in the free gap between the source card and the cloud.
+    top = Math.min(layout.safe.bottom - headH - 8, layout.bounds.bottom + gap);
+    if (layout.anchor === 'below') {
+      left = clamp(layout.sourceRect.left, 12, Math.max(12, vw - headW - 12));
+      top = Math.min(layout.bounds.top - headH - gap, layout.safe.bottom - headH - 8);
+    }
+  }
+  head.style.left = Math.round(left) + 'px';
+  head.style.top = Math.round(Math.max(layout.safe.top, top)) + 'px';
+}
+
+function applyStackPreviewLayout(items, layout) {
+  stackPopover.style.setProperty('--stack-card-w', layout.width + 'px');
+  items.forEach((item, index) => {
+    const pos = layout.positions[index];
+    if (!pos) return;
+    item.style.setProperty('--x', pos.x + 'px');
+    item.style.setProperty('--y', pos.y + 'px');
+    item.style.setProperty('--s', '1');
+  });
+  positionStackHead();
 }
 
 function scheduleStackPopover(card, entry) {
@@ -4551,42 +4737,93 @@ function openStackPopover(card, entry) {
   ensureStackPopover();
   clearTimeout(stackPopoverTimer);
   clearTimeout(stackPopoverCloseTimer);
-  const same = stackPopoverEntry && stackPopoverEntry.stack.id === entry.stack.id && !stackPopover.hidden;
+  clearTimeout(stackPopoverHideTimer);
+  const previousSource = stackPopoverSourceCard;
+  if (previousSource && previousSource !== card) previousSource.classList.remove('is-stack-preview-source');
   stackPopoverEntry = entry;
+  stackPopoverSourceCard = card;
+  stackPopoverPinned = false;
+  stackPopover.hidden = false;
+  stackPopover.classList.remove('open', 'pinned');
   stackPopoverRefs.title.textContent = entry.name;
   const images = entry.items.filter((item) => item.kind === 'image').length;
   const videos = entry.items.length - images;
   stackPopoverRefs.meta.textContent = entry.items.length + ' 项 · ' + images + ' 图 · ' + videos + ' 视频';
-  if (!same) {
-    stackPopoverRefs.grid.replaceChildren();
-    entry.items.forEach((item) => stackPopoverRefs.grid.append(createStackItem(item, entry, true)));
-  }
-  positionStackPopover(card, entry);
-  requestAnimationFrame(() => { if (stackPopover && !stackPopover.hidden) stackPopover.classList.add('open'); });
+  const layout = buildStackPreviewLayout(card, entry);
+  stackPopoverLayout = layout;
+  stackPopover.style.setProperty('--stack-card-w', layout.width + 'px');
+  stopStackPreviews(stackPopover);
+  stackPopoverRefs.grid.replaceChildren();
+  entry.items.forEach((item) => stackPopoverRefs.grid.append(createStackItem(item, entry, true)));
+  const startX = layout.sourceCenter.x - layout.width / 2;
+  const startY = layout.sourceCenter.y - layout.width / 2;
+  const items = [...stackPopoverRefs.grid.children];
+  items.forEach((item) => {
+    item.style.setProperty('--x', startX + 'px');
+    item.style.setProperty('--y', startY + 'px');
+    item.style.setProperty('--s', '0.22');
+  });
+  void stackPopoverRefs.grid.offsetWidth;
+  applyStackPreviewLayout(items, layout);
+  card.classList.add('is-stack-preview-source');
+  requestAnimationFrame(() => {
+    if (stackPopover && !stackPopover.hidden && stackPopoverEntry === entry) stackPopover.classList.add('open');
+  });
+}
+
+function pinStackPopover() {
+  if (!stackPopover || stackPopover.hidden || stackPopoverPinned) return;
+  stackPopoverPinned = true;
+  clearTimeout(stackPopoverCloseTimer);
+  stackPopover.classList.add('pinned');
+  requestAnimationFrame(() => positionStackHead());
 }
 
 function scheduleCloseStackPopover(delay = 380) {
   clearTimeout(stackPopoverTimer);
   clearTimeout(stackPopoverCloseTimer);
-  // Keep the overlay alive while its tag dock is open. The dock is a sibling of
-  // the overlay in the body, so moving the pointer onto it looks like leaving
-  // the preview and would otherwise close both.
+  if (!stackPopoverEntry || stackPopoverPinned) return;
+  // Keep the scatter alive while its tag dock is open. The dock is a sibling of
+  // the preview in the body, so moving the pointer onto it looks like leaving.
   if (stackTagDockOpen()) return;
-  stackPopoverCloseTimer = setTimeout(() => closeStackPopover(0), delay);
+  stackPopoverCloseTimer = setTimeout(() => closeStackPopover(), delay);
 }
 
-function closeStackPopover() {
+function closeStackPopover(immediate = false) {
   clearTimeout(stackPopoverTimer);
   clearTimeout(stackPopoverCloseTimer);
-  if (!stackPopover) return;
+  if (!stackPopover || stackPopover.hidden || !stackPopoverEntry) return;
+  const items = [...stackPopoverRefs.grid.children];
+  const layout = stackPopoverLayout;
+  const center = layout ? layout.sourceCenter : null;
+  if (center) {
+    const width = layout.width || 140;
+    items.forEach((item) => {
+      item.style.setProperty('--x', (center.x - width / 2) + 'px');
+      item.style.setProperty('--y', (center.y - width / 2) + 'px');
+      item.style.setProperty('--s', '0.22');
+    });
+  }
   const closeDock = !!(tagPopoverCard && stackPopover.contains(tagPopoverCard));
+  const source = stackPopoverSourceCard;
   stopStackPreviews(stackPopover);
-  stackPopover.classList.remove('open');
-  stackPopover.hidden = true;
+  stackPopover.classList.remove('pinned');
+  stackPopoverPinned = false;
+  if (source) source.classList.remove('is-stack-preview-source');
   stackPopoverEntry = null;
-  // Hide the overlay first: closeTagPopover() schedules a delayed overlay
-  // close only while the overlay is still visible, so this ordering prevents
-  // a stale timer from closing the next stack the user opens.
+  stackPopoverLayout = null;
+  stackPopoverSourceCard = null;
+  clearTimeout(stackPopoverHideTimer);
+  const finish = () => {
+    if (!stackPopover || stackPopoverEntry) return;
+    stackPopover.classList.remove('open');
+    stackPopover.hidden = true;
+    stackPopoverRefs.grid.replaceChildren();
+    stackPopoverRefs.head.style.left = '';
+    stackPopoverRefs.head.style.top = '';
+  };
+  if (immediate) finish();
+  else stackPopoverHideTimer = setTimeout(finish, 260);
   if (closeDock) closeTagPopover(0);
 }
 
