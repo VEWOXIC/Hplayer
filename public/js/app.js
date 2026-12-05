@@ -59,6 +59,7 @@ const state = {
   itemTags: {},
   tagFilter: '',
   tagColor: TAG_COLORS[0],
+  tagColorCustom: false,
   featureJob: null,
   settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
   recentRoots: [],
@@ -140,6 +141,7 @@ const SEMANTIC_THRESHOLD_KEY = 'hplayer.semantic-threshold';
 let tagPopover = null;
 let tagPopoverList = null;
 let tagPopoverEntry = null;
+let tagPopoverCard = null;
 let tagPopoverTimer = 0;
 let tagPopoverCloseTimer = 0;
 let hoverStage = null;
@@ -215,6 +217,7 @@ function cacheEls() {
     'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
     'tagsBtn', 'tagFilter', 'manageTagsBtn', 'tagPopover', 'tagPopoverList', 'tagPopoverManage',
+    'tagDockAssigned', 'tagDockAll',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
@@ -301,8 +304,15 @@ function bindUi() {
   });
   els.manageTagsBtn.addEventListener('click', () => openTagsDialog());
   els.tagPopoverManage.addEventListener('click', () => { closeTagPopover(0); openTagsDialog(); });
-  els.tagPopover.addEventListener('mouseenter', () => clearTimeout(tagPopoverCloseTimer));
-  els.tagPopover.addEventListener('mouseleave', () => scheduleCloseTagPopover());
+  els.tagPopover.addEventListener('mouseenter', () => {
+    clearTimeout(tagPopoverCloseTimer);
+    expandTagDock();
+  });
+  els.tagPopover.addEventListener('mouseleave', () => {
+    scheduleCloseTagPopover();
+    const card = tagPopoverCard;
+    if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 300);
+  });
   els.createTagBtn.addEventListener('click', () => createTag());
   els.newTagName.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); createTag(); }
@@ -311,6 +321,7 @@ function bindUi() {
     const dot = event.target.closest('[data-tag-color]');
     if (!dot) return;
     state.tagColor = dot.getAttribute('data-tag-color');
+    state.tagColorCustom = true;
     renderTagColors();
   });
   els.tagList.addEventListener('click', (event) => {
@@ -517,8 +528,11 @@ function bindUi() {
     if (event.target.closest('#cardDetailPopover') || event.target.closest('.card-detail-btn')) return;
     closeCardDetail();
   });
-  window.addEventListener('resize', relayoutFlow);
-  window.addEventListener('scroll', () => { if (cardDetail && !cardDetail.hidden) closeCardDetail(); }, true);
+  window.addEventListener('resize', () => { relayoutFlow(); closeTagPopover(0); });
+  window.addEventListener('scroll', () => {
+    if (cardDetail && !cardDetail.hidden) closeCardDetail();
+    closeTagPopover(0);
+  }, true);
 }
 
 function handleGlobalKey(event) {
@@ -1624,6 +1638,20 @@ function renderCardTags(items) {
   return row;
 }
 
+function renderCardTagDots(items) {
+  const found = tagsOfItems(items);
+  if (!found.length) return null;
+  const dots = el('div', 'card-tag-dots');
+  for (const info of found.slice(0, 7)) {
+    const dot = el('span', 'tag-dot' + (info.manual ? '' : ' weak'));
+    dot.style.setProperty('--tag-color', info.tag.color);
+    dot.title = info.tag.name + (info.manual ? '' : '（弱标签）');
+    dots.append(dot);
+  }
+  if (found.length > 7) dots.append(el('span', 'tag-dot-more', '+' + (found.length - 7)));
+  return dots;
+}
+
 function renderTagFilter() {
   if (!els.tagFilter) return;
   const current = state.tagFilter;
@@ -1685,19 +1713,23 @@ function applyTagsPayload(payload) {
 
 function refreshTagViews() {
   for (const card of $$('.card', els.grid)) {
-    const info = card.querySelector('.card-info');
+    const frame = card.querySelector('.card-frame');
     const entry = card._entry;
-    if (!info || !entry) continue;
-    const old = info.querySelector('.card-tags');
-    if (old) old.remove();
-    const row = renderCardTags(entry.items);
-    if (row) info.append(row);
+    if (!frame || !entry) continue;
+    const oldDots = frame.querySelector('.card-tag-dots');
+    if (oldDots) oldDots.remove();
+    const dots = renderCardTagDots(entry.items);
+    if (dots) frame.append(dots);
   }
   if (els.tagsDialog && els.tagsDialog.open) {
     renderTagList();
     updateTagFeatureCount();
   }
-  if (tagPopover && !tagPopover.hidden && tagPopoverEntry) renderTagChips(tagPopoverList, tagPopoverEntry.items);
+  if (tagPopover && !tagPopover.hidden && tagPopoverEntry) {
+    renderTagDock(tagPopoverEntry);
+    if (tagPopover.classList.contains('expanded') && els.tagDockAll) els.tagDockAll.hidden = false;
+    requestAnimationFrame(positionTagDock);
+  }
   if (player.isOpen) player.renderTags();
   const previousFilter = state.tagFilter;
   renderTagFilter();
@@ -1710,31 +1742,79 @@ function ensureTagPopover() {
   tagPopoverList = els.tagPopoverList || document.getElementById('tagPopoverList');
 }
 
+function renderTagDock(entry) {
+  if (!tagPopover || !tagPopoverList) return;
+  const assigned = els.tagDockAssigned;
+  if (assigned) {
+    assigned.replaceChildren();
+    const found = tagsOfItems(entry.items);
+    if (!found.length) assigned.append(el('span', 'tag-dock-empty', '未打标签'));
+    for (const info of found) {
+      const row = el('button', 'tag-dock-item' + (info.manual ? '' : ' weak'));
+      row.type = 'button';
+      const dot = el('span', 'tag-dot' + (info.manual ? '' : ' weak'));
+      dot.style.setProperty('--tag-color', info.tag.color);
+      row.append(dot, el('span', 'tag-dock-name', info.tag.name));
+      row.title = info.manual ? '点击移除这个标签' : '弱标签：点击确认并转为手动标签';
+      row.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleTagForItems(entry.items, info.tag, !info.manual);
+      });
+      assigned.append(row);
+    }
+  }
+  renderTagChips(tagPopoverList, entry.items);
+}
+
+function positionTagDock() {
+  if (!tagPopover || tagPopover.hidden || !tagPopoverCard) return;
+  const rect = tagPopoverCard.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  const width = tagPopover.offsetWidth || 150;
+  const height = tagPopover.offsetHeight || 120;
+  let left = rect.right - 4;
+  if (left + width > vw - 10) left = rect.left - width + 4;
+  left = clamp(left, 10, Math.max(10, vw - width - 10));
+  let top = rect.top + 34;
+  if (top + height > vh - 10) top = vh - height - 10;
+  top = clamp(top, 10, Math.max(10, vh - height - 10));
+  tagPopover.classList.toggle('is-left', left < rect.left);
+  tagPopover.style.left = Math.round(left) + 'px';
+  tagPopover.style.top = Math.round(top) + 'px';
+}
+
+function expandTagDock() {
+  if (!tagPopover || tagPopover.hidden) return;
+  if (els.tagDockAll) els.tagDockAll.hidden = false;
+  tagPopover.classList.add('expanded');
+  requestAnimationFrame(positionTagDock);
+}
+
 function scheduleTagPopover(card, entry) {
   ensureTagPopover();
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
   if (!tagPopover || !state.tags.length) return;
-  tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 480);
+  if (!tagsOfItems(entry.items).length) return;
+  tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 260);
 }
 
 function openTagPopover(card, entry) {
   ensureTagPopover();
   if (!tagPopover || !card || !card.isConnected || state.drag) return;
+  if (!tagsOfItems(entry.items).length) return;
+  if (tagPopoverCard && tagPopoverCard !== card) tagPopoverCard.classList.remove('tag-dots-out');
   tagPopoverEntry = entry;
+  tagPopoverCard = card;
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
-  renderTagChips(tagPopoverList, entry.items);
+  renderTagDock(entry);
+  tagPopover.classList.remove('expanded');
+  if (els.tagDockAll) els.tagDockAll.hidden = true;
   tagPopover.hidden = false;
-  const rect = card.getBoundingClientRect();
-  const width = tagPopover.offsetWidth || 212;
-  const height = tagPopover.offsetHeight || 120;
-  let left = rect.right + 12;
-  if (left + width > window.innerWidth - 10) left = rect.left - width - 12;
-  if (left < 10) left = Math.max(10, window.innerWidth - width - 10);
-  let top = rect.top + 8;
-  if (top + height > window.innerHeight - 10) top = Math.max(10, window.innerHeight - height - 10);
-  tagPopover.style.left = Math.round(left) + 'px';
-  tagPopover.style.top = Math.round(top) + 'px';
+  card.classList.add('tag-dots-out');
+  positionTagDock();
 }
 
 function scheduleCloseTagPopover() {
@@ -1747,11 +1827,22 @@ function closeTagPopover(delay = 0) {
   clearTimeout(tagPopoverTimer);
   clearTimeout(tagPopoverCloseTimer);
   const hide = () => {
-    if (tagPopover) tagPopover.hidden = true;
+    if (tagPopover) {
+      tagPopover.hidden = true;
+      tagPopover.classList.remove('expanded');
+    }
+    if (els.tagDockAll) els.tagDockAll.hidden = true;
+    if (tagPopoverCard) tagPopoverCard.classList.remove('tag-dots-out');
     tagPopoverEntry = null;
+    tagPopoverCard = null;
   };
   if (delay > 0) tagPopoverCloseTimer = setTimeout(hide, delay);
   else hide();
+}
+
+function randomTagColor() {
+  const pool = TAG_COLORS.filter((color) => color !== state.tagColor);
+  return pool[Math.floor(Math.random() * pool.length)] || TAG_COLORS[0];
 }
 
 function renderTagColors() {
@@ -1810,6 +1901,9 @@ async function createTag() {
   try {
     const result = await api('/api/tags', { body: { action: 'create', name, color: state.tagColor } });
     els.newTagName.value = '';
+    state.tagColorCustom = false;
+    state.tagColor = randomTagColor();
+    renderTagColors();
     applyTagsPayload(result);
     toast('已创建标签：' + result.tag.name);
   } catch (err) {
@@ -1846,6 +1940,8 @@ async function deleteTag(id) {
 function openTagsDialog() {
   closeTagPopover(0);
   if (els.tagsDialog.open) return;
+  state.tagColorCustom = false;
+  state.tagColor = randomTagColor();
   renderTagColors();
   renderTagList();
   updateTagFeatureCount();
@@ -2862,9 +2958,9 @@ function createCard(entry, index) {
     }
   }
   info.append(sub);
-  const tagsRow = renderCardTags(entry.items);
-  if (tagsRow) info.append(tagsRow);
   frame.append(info);
+  const tagDots = renderCardTagDots(entry.items);
+  if (tagDots) frame.append(tagDots);
   card.append(frame);
 
   card.addEventListener('click', (event) => {
@@ -2931,11 +3027,16 @@ function createCard(entry, index) {
     const delay = clamp(Number(state.settings.hoverDelay) || 0, 0, 2000);
     hoverTimer = setTimeout(() => startHoverPreview(card, entry), delay);
   });
-  card.addEventListener('mouseleave', () => {
+  card.addEventListener('mouseleave', (event) => {
     clearTimeout(hoverTimer);
-    scheduleCloseTagPopover();
+    const toDock = !!(event.relatedTarget && tagPopover && tagPopover.contains(event.relatedTarget));
+    if (toDock) {
+      clearTimeout(tagPopoverCloseTimer);
+    } else {
+      scheduleCloseTagPopover();
+      stopHoverPreview(card);
+    }
     if (isStack) scheduleCloseStackPopover();
-    stopHoverPreview(card);
   });
 
   return card;
@@ -2975,7 +3076,6 @@ function ensureHoverStage() {
 
 function expandHoverPreview(card, entry) {
   if (!card || !card.isConnected || state.drag) return;
-  closeTagPopover(0);
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
   const preview = card._preview;
   if (!preview || !preview.isConnected) return;
@@ -2999,7 +3099,7 @@ function expandHoverPreview(card, entry) {
   const stage = ensureHoverStage();
   clearTimeout(hoverStageHideTimer);
   stage.hidden = false;
-  stage.classList.remove('open', 'is-muted');
+  stage.classList.remove('open', 'is-muted', 'is-privacy-muted');
   stage.replaceChildren();
   if (preview.tagName === 'VIDEO') {
     try { preview.pause(); } catch (err) { /* ignore */ }
@@ -3010,18 +3110,20 @@ function expandHoverPreview(card, entry) {
   media.src = mediaUrl(item);
   media.alt = '';
   if (media.tagName === 'VIDEO') {
+    const privacyMuted = !!state.settings.privacyMode;
     media.loop = true;
     media.playsInline = true;
     media.preload = 'auto';
-    media.muted = false;
-    media.defaultMuted = false;
+    media.muted = privacyMuted;
+    media.defaultMuted = privacyMuted;
     const volume = clamp(Number(state.settings.volume) || 0, 0, 1);
     media.volume = volume;
+    if (privacyMuted) stage.classList.add('is-privacy-muted');
     const startAt = preview.currentTime || 0;
     media.addEventListener('loadedmetadata', () => {
       try { media.currentTime = startAt; } catch (err) { /* ignore */ }
       const attempt = media.play();
-      if (attempt && attempt.catch) {
+      if (attempt && attempt.catch && !privacyMuted) {
         attempt.catch(() => {
           media.muted = true;
           stage.classList.add('is-muted');
@@ -3132,8 +3234,13 @@ function startHoverPreview(card, entry) {
     card.classList.add('previewing');
     return;
   }
-  // Images cannot "play", so hovering the card itself is the reveal gesture.
-  card.classList.add('privacy-revealed');
+  // Images reveal on hover; after the same dwell time they open the large stage.
+  const image = card.querySelector('.card-thumb');
+  if (image) {
+    card._preview = image;
+    card.classList.add('privacy-revealed');
+    if (!card._zoomTimer) card._zoomTimer = setTimeout(() => expandHoverPreview(card, entry), 2000);
+  }
 }
 
 function stopHoverPreview(card) {
@@ -3147,6 +3254,7 @@ function stopHoverPreview(card) {
   const preview = card._preview;
   if (!preview) return;
   card._preview = null;
+  if (preview.classList.contains('card-thumb')) return;
   preview.classList.remove('ready');
   if (preview.tagName === 'VIDEO') {
     try { preview.pause(); preview.removeAttribute('src'); preview.load(); } catch (err) { /* ignore */ }
