@@ -1638,10 +1638,24 @@ function renderCardTags(items) {
   return row;
 }
 
-function renderCardTagDots(items) {
+function renderCardTagDots(items, card, entry) {
   const found = tagsOfItems(items);
-  if (!found.length) return null;
   const dots = el('div', 'card-tag-dots');
+  if (!found.length) {
+    if (!card || !entry) return null;
+    const add = el('button', 'tag-dot tag-dot-add');
+    add.type = 'button';
+    add.title = '添加标签';
+    add.setAttribute('aria-label', '添加标签');
+    add.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openTagPopover(card, entry, { force: true });
+      expandTagDock();
+    });
+    dots.append(add);
+    return dots;
+  }
   for (const info of found.slice(0, 7)) {
     const dot = el('span', 'tag-dot' + (info.manual ? '' : ' weak'));
     dot.style.setProperty('--tag-color', info.tag.color);
@@ -1718,7 +1732,7 @@ function refreshTagViews() {
     if (!frame || !entry) continue;
     const oldDots = frame.querySelector('.card-tag-dots');
     if (oldDots) oldDots.remove();
-    const dots = renderCardTagDots(entry.items);
+    const dots = renderCardTagDots(entry.items, card, entry);
     if (dots) frame.append(dots);
   }
   if (els.tagsDialog && els.tagsDialog.open) {
@@ -1801,10 +1815,10 @@ function scheduleTagPopover(card, entry) {
   tagPopoverTimer = setTimeout(() => openTagPopover(card, entry), 260);
 }
 
-function openTagPopover(card, entry) {
+function openTagPopover(card, entry, options = {}) {
   ensureTagPopover();
   if (!tagPopover || !card || !card.isConnected || state.drag) return;
-  if (!tagsOfItems(entry.items).length) return;
+  if (!options.force && !tagsOfItems(entry.items).length) return;
   if (tagPopoverCard && tagPopoverCard !== card) tagPopoverCard.classList.remove('tag-dots-out');
   tagPopoverEntry = entry;
   tagPopoverCard = card;
@@ -2959,7 +2973,7 @@ function createCard(entry, index) {
   }
   info.append(sub);
   frame.append(info);
-  const tagDots = renderCardTagDots(entry.items);
+  const tagDots = renderCardTagDots(entry.items, card, entry);
   if (tagDots) frame.append(tagDots);
   card.append(frame);
 
