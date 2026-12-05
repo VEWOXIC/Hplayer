@@ -833,7 +833,7 @@ function applyLibraryState(library) {
 
 function setLibrary(library, options = {}) {
   applyLibraryState(library);
-  renderAll({ resetScroll: options.resetScroll !== false });
+  renderAll({ resetScroll: options.resetScroll !== false, patch: !!options.patch });
 }
 
 async function refreshLibrary() {
@@ -1519,7 +1519,8 @@ function renderAll(options = {}) {
   const scrollTop = els.grid.parentElement ? els.grid.parentElement.scrollTop : 0;
   buildEntries();
   updateFilters();
-  renderGrid();
+  if (options.patch) renderGridPatch();
+  else renderGrid();
   updateEmpty();
   updateStatus();
   const main = document.getElementById('main');
@@ -1647,6 +1648,87 @@ function renderGrid() {
   if (!state.entries.length) return;
   renderMore();
   setupThumbObserver();
+}
+
+function entryRenderSignature(entry) {
+  const cover = entry.cover;
+  const ids = entry.items.map((item) => item.id).sort().join(',');
+  const tags = entry.type === 'stack'
+    ? tagsOfItems(entry.items).map((info) => info.tag.id + (info.manual ? 'm' : 'w')).join(',')
+    : '';
+  return [
+    entry.key,
+    entry.name,
+    cover ? cover.id : '',
+    cover ? cover.width || 0 : 0,
+    cover ? cover.height || 0 : 0,
+    ids,
+    entry.time,
+    entry.size,
+    entry.duration,
+    cover && state.likes[cover.id] ? 'L' : '',
+    cover && state.blocks[cover.id] ? 'B' : '',
+    tags
+  ].join('|');
+}
+
+// Grouping changes touch only a few cards. Rebuilding the whole grid makes every
+// thumbnail fade/slide in again, which reads as a full page refresh. Reuse the
+// existing DOM nodes and only replace cards whose entry actually changed.
+function renderGridPatch() {
+  if (hoverStageCard) collapseHoverPreview(hoverStageCard);
+  if (cardDetail && !cardDetail.hidden) closeCardDetail();
+  els.grid.dataset.size = state.settings.gridSize;
+  els.grid.dataset.layout = state.settings.gridLayout === 'flow' ? 'flow' : 'grid';
+  els.grid.style.height = '';
+  if (!state.entries.length) {
+    if (thumbObserver) thumbObserver.disconnect();
+    els.grid.replaceChildren();
+    state.rendered = 0;
+    els.loadingMore.hidden = true;
+    return;
+  }
+
+  const targetCount = Math.min(
+    state.entries.length,
+    Math.max(state.rendered || 0, Math.min(60, state.entries.length))
+  );
+  const existing = new Map();
+  for (const card of Array.from(els.grid.children)) {
+    if (card.dataset && card.dataset.key) existing.set(card.dataset.key, card);
+  }
+
+  const desired = [];
+  for (let i = 0; i < targetCount; i += 1) {
+    const entry = state.entries[i];
+    const sig = entryRenderSignature(entry);
+    let card = existing.get(entry.key);
+    if (card && !card._renderSig) card._renderSig = card._entry ? entryRenderSignature(card._entry) : '';
+    if (!card || card._renderSig !== sig) {
+      card = createCard(entry, i);
+      card._renderSig = sig;
+    }
+    desired.push(card);
+  }
+
+  // Remove stale/changed cards first, leaving unaffected nodes in place. Inserting
+  // new cards before them does not count as a remove+insert, so their thumbnail
+  // and entry animation are not restarted.
+  const desiredByKey = new Map(desired.map((card) => [card.dataset.key, card]));
+  for (const child of Array.from(els.grid.children)) {
+    if (desiredByKey.get(child.dataset.key) !== child) child.remove();
+  }
+  for (let i = 0; i < desired.length; i += 1) {
+    const card = desired[i];
+    if (els.grid.children[i] !== card) els.grid.insertBefore(card, els.grid.children[i] || null);
+  }
+  while (els.grid.children.length > desired.length) els.grid.lastElementChild.remove();
+
+  state.rendered = desired.length;
+  els.loadingMore.hidden = desired.length >= state.entries.length;
+  if (thumbObserver) thumbObserver.disconnect();
+  setupThumbObserver();
+  if (els.grid.dataset.layout === 'flow') layoutFlowGrid();
 }
 
 function renderMore() {
@@ -3271,6 +3353,7 @@ function createCard(entry, index) {
   card.dataset.key = entry.key;
   card.style.setProperty('--delay', Math.min(index, 14) * 18 + 'ms');
   card._entry = entry;
+  card._renderSig = entryRenderSignature(entry);
   const ratioItem = isStack ? entry.cover : item;
   card._aspect = ratioItem && ratioItem.width > 0 && ratioItem.height > 0 ? ratioItem.width / ratioItem.height : 1.08;
   card.setAttribute('aria-label', isStack ? '分组 ' + entry.name : entry.name);
@@ -4117,7 +4200,7 @@ async function mergeSelected() {
   els.mergeBtn.disabled = true;
   try {
     const result = await api('/api/groups/merge', { body: { ids } });
-    if (result.library) setLibrary(result.library, { resetScroll: false });
+    if (result.library) setLibrary(result.library, { resetScroll: false, patch: true });
     clearSelection();
     toast('已合并为一个分组');
   } catch (err) {
@@ -4182,7 +4265,7 @@ function ensureStackDialog() {
     if (!entry) return;
     try {
       const result = await api('/api/groups/split', { body: { stackId: entry.stack.id } });
-      if (result.library) setLibrary(result.library, { resetScroll: false });
+      if (result.library) setLibrary(result.library, { resetScroll: false, patch: true });
       stackDialog.close();
       toast('已拆散分组');
     } catch (err) {
@@ -4302,7 +4385,7 @@ async function setStackCover(entry, item) {
     const wasModal = !!(stackDialog && stackDialog.open);
     const result = await api('/api/groups/cover', { body: { stackId, id: item.id } });
     if (result.library) {
-      setLibrary(result.library, { resetScroll: false });
+      setLibrary(result.library, { resetScroll: false, patch: true });
       toast('已设为分组封面', { icon: 'check' });
       if (wasModal) {
         const next = findStackEntry(stackId);
@@ -4500,7 +4583,7 @@ async function addToGroup(target, drag) {
   state.groupBusy = true;
   try {
     const result = await api('/api/groups/add', { body: { ...target, ids: drag.ids } });
-    if (result.library) setLibrary(result.library, { resetScroll: false });
+    if (result.library) setLibrary(result.library, { resetScroll: false, patch: true });
     toast(target.targetStackId ? '已加入分组' : '已归为一组', { icon: 'stack' });
   } catch (err) {
     toast(err.message || '归组失败', { type: 'error' });
@@ -4514,7 +4597,7 @@ async function removeFromStack(stackId, id) {
   state.groupBusy = true;
   try {
     const result = await api('/api/groups/remove', { body: { stackId, id } });
-    if (result.library) setLibrary(result.library, { resetScroll: false });
+    if (result.library) setLibrary(result.library, { resetScroll: false, patch: true });
     toast('已移出分组', { icon: 'split' });
   } catch (err) {
     toast(err.message || '移出分组失败', { type: 'error' });
@@ -4529,10 +4612,13 @@ function bindBlankDrop() {
   main._dropBound = true;
   main.addEventListener('dragover', (event) => {
     const drag = state.drag;
-    if (!drag || !drag.fromStackId || drag.ids.length !== 1) return;
-    if (event.target.closest && event.target.closest('.card')) return;
+    if (!drag) return;
+    // Always consume the native drag. Dropping a Stack on blank space must not
+    // fall through to the browser's default drop navigation.
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (!drag.fromStackId || drag.ids.length !== 1) return;
+    if (event.target.closest && event.target.closest('.card')) return;
     main.classList.add('is-drag-out');
   });
   main.addEventListener('dragleave', (event) => {
@@ -4541,9 +4627,10 @@ function bindBlankDrop() {
   });
   main.addEventListener('drop', (event) => {
     const drag = state.drag;
-    if (!drag || !drag.fromStackId || drag.ids.length !== 1) return;
-    if (event.target.closest && event.target.closest('.card')) return;
+    if (!drag) return;
     event.preventDefault();
+    if (!drag.fromStackId || drag.ids.length !== 1) return;
+    if (event.target.closest && event.target.closest('.card')) return;
     main.classList.remove('is-drag-out');
     removeFromStack(drag.fromStackId, drag.ids[0]);
   });
