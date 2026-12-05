@@ -667,6 +667,10 @@ class Service:
                 self.store.set_meta("model", self.model_key)
                 self.store.set_meta("model_path", self.model_path)
                 self.store.set_meta("dim", self.dim)
+                # Drop the temporary state-dict/allocator pages left by
+                # from_pretrained; on Windows this can be several GB of
+                # committed memory even though the weights are only ~2.8GB.
+                self._collect()
                 log_event({"event": "model", "mode": "text", "seconds": round(time.time() - text_started, 2)})
             finally:
                 self.loading = ""

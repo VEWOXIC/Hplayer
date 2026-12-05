@@ -3709,6 +3709,14 @@ server.listen(PORT, '127.0.0.1', () => {
     cacheStale = false;
     setTimeout(() => scanAllSources({ force: true }).catch((err) => console.error('Startup scan failed:', err.message)), 1200);
   }
+  // Keep a cold sidecar around so the first focus can load just the 2.3s text
+  // tower instead of also paying for Python/torch startup. No model is loaded
+  // here, and the bridge still stops the process after 15 idle minutes.
+  if (state.settings.ai.enabled && ai.packInfo().installed) {
+    ai.start()
+      .then(() => console.log('AI sidecar ready (cold, no model loaded)'))
+      .catch((err) => console.error('AI sidecar prestart failed:', err.message));
+  }
   if (!NO_OPEN) setTimeout(() => openBrowser(URL_BASE), 350);
 });
 
