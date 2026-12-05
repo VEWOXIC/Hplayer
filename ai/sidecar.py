@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 
 
 def log_event(payload):
@@ -328,6 +328,60 @@ class Embedder:
         return l2norm(self._features(inputs, "text"))
 
 
+class TextEmbedder:
+    """Text tower only.
+
+    Search and AI-tag prompts need the text encoder, not the vision tower.
+    Keeping this separate lets the sidecar answer queries after ~2s of model
+    loading instead of paying for the full SigLIP2 model (+2.5GB RSS) every
+    time. It stays on CPU so searches never pin VRAM.
+    """
+
+    def __init__(self, model_path, device="cpu", dtype="float32"):
+        import torch
+        from transformers import AutoTokenizer, Siglip2TextModel
+
+        self.torch = torch
+        self.device = torch.device(device if (device != "cuda" or torch.cuda.is_available()) else "cpu")
+        self.dtype = torch.float16 if (dtype == "float16" and self.device.type == "cuda") else torch.float32
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
+        self.model = Siglip2TextModel.from_pretrained(
+            model_path,
+            local_files_only=True,
+            torch_dtype=self.dtype,
+            low_cpu_mem_usage=True,
+        ).to(self.device).eval()
+        config = self.model.config
+        self.dim = int(
+            getattr(config, "projection_size", 0)
+            or getattr(config, "hidden_size", 0)
+            or 0
+        )
+        self.model_path = model_path
+        self.name = os.path.basename(os.path.normpath(model_path))
+
+    def texts(self, texts):
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        torch = self.torch
+        inputs = self.tokenizer(
+            list(texts),
+            padding="max_length",
+            truncation=True,
+            max_length=64,
+            return_tensors="pt",
+        )
+        prepared = {}
+        for key, value in inputs.items():
+            if torch.is_tensor(value):
+                prepared[key] = value.to(self.device)
+            else:
+                prepared[key] = value
+        with torch.inference_mode():
+            feats = self.model(**prepared).pooler_output
+        return l2norm(feats.detach().float().cpu().numpy())
+
+
 def load_image(path):
     from PIL import Image, ImageOps
 
@@ -513,13 +567,18 @@ class Service:
         self.model_key = os.path.basename(os.path.normpath(args.model_path))
         self.store = Store(os.path.join(args.data_dir, "ai.sqlite"))
         self.embedder = None
+        self.text_embedder = None
         self.embedder_lock = threading.Lock()
+        self.loading = ""
+        self.last_used_at = time.time()
         self.job = JobState()
         self.job_file = os.path.join(args.data_dir, "index-job.json")
         self._last_job_save = 0.0
         self._load_job()
         self.started_at = time.time()
         self.dim = 0
+        self._idle_thread = threading.Thread(target=self._idle_loop, daemon=True)
+        self._idle_thread.start()
 
     def _load_job(self):
         try:
@@ -557,9 +616,75 @@ class Service:
             self.job.updated_at = now
         self._save_job()
 
-    def ensure_embedder(self):
+    def _drop_text_locked(self):
+        if self.text_embedder is None:
+            return
+        try:
+            del self.text_embedder
+        except Exception:
+            pass
+        self.text_embedder = None
+
+    def _drop_full_locked(self):
+        if self.embedder is None:
+            return
+        try:
+            del self.embedder
+        except Exception:
+            pass
+        self.embedder = None
+
+    def _collect(self):
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def ensure_text(self):
+        """Load only the text tower, which is all search/tag prompts need."""
         with self.embedder_lock:
-            if self.embedder is None:
+            if self.embedder is not None:
+                self.last_used_at = time.time()
+                return self.embedder
+            if self.text_embedder is not None:
+                self.last_used_at = time.time()
+                return self.text_embedder
+            self.loading = "text"
+            try:
+                text_started = time.time()
+                # Search is interactive, but it must not pin ~2.8GB of VRAM.
+                # CPU text encoding is ~340ms; GPU is reserved for batch indexing.
+                self.text_embedder = TextEmbedder(
+                    self.model_path,
+                    device="cpu",
+                    dtype="float32",
+                )
+                self.dim = self.text_embedder.dim
+                self.store.set_meta("model", self.model_key)
+                self.store.set_meta("model_path", self.model_path)
+                self.store.set_meta("dim", self.dim)
+                log_event({"event": "model", "mode": "text", "seconds": round(time.time() - text_started, 2)})
+            finally:
+                self.loading = ""
+                self.last_used_at = time.time()
+            return self.text_embedder
+
+    def ensure_full(self):
+        """Load the full model for indexing; release any text-only model first."""
+        with self.embedder_lock:
+            if self.embedder is not None:
+                self.last_used_at = time.time()
+                return self.embedder
+            self.loading = "full"
+            started = time.time()
+            try:
+                if self.text_embedder is not None:
+                    self._drop_text_locked()
+                    self._collect()
                 self.embedder = Embedder(
                     self.model_path,
                     device=self.args.device,
@@ -570,24 +695,119 @@ class Service:
                 self.store.set_meta("model", self.model_key)
                 self.store.set_meta("model_path", self.model_path)
                 self.store.set_meta("dim", self.dim)
+                log_event({"event": "model", "mode": "full", "seconds": round(time.time() - started, 2)})
+            finally:
+                self.loading = ""
+                self.last_used_at = time.time()
             return self.embedder
+
+    # Kept for older call sites; indexing always needs the vision tower.
+    def ensure_embedder(self):
+        return self.ensure_full()
+
+    def release(self, mode="all"):
+        mode = str(mode or "all").lower()
+        if mode not in ("all", "text", "full"):
+            return {"ok": False, "error": "mode 必须是 all/text/full"}
+        with self.embedder_lock:
+            if mode in ("all", "full") and self.job.thread and self.job.thread.is_alive():
+                return {"ok": False, "error": "索引任务运行中，暂不卸载模型", "status": self.status()}
+            released = []
+            if mode in ("all", "text") and self.text_embedder is not None:
+                self._drop_text_locked()
+                released.append("text")
+            if mode in ("all", "full") and self.embedder is not None:
+                self._drop_full_locked()
+                released.append("full")
+            if released:
+                self._collect()
+                log_event({"event": "model-release", "mode": mode, "released": released})
+            return {"ok": True, "released": released, "status": self.status()}
+
+    def _idle_loop(self):
+        while True:
+            time.sleep(5)
+            try:
+                if self.job.thread and self.job.thread.is_alive():
+                    continue
+                idle = time.time() - self.last_used_at
+                if idle < 90:
+                    continue
+                with self.embedder_lock:
+                    if self.job.thread and self.job.thread.is_alive():
+                        continue
+                    if self.text_embedder is None and self.embedder is None:
+                        continue
+                    if time.time() - self.last_used_at < 90:
+                        continue
+                    self._drop_text_locked()
+                    self._drop_full_locked()
+                    self._collect()
+                    log_event({"event": "model-release", "mode": "idle", "idle": round(idle, 1)})
+            except Exception as exc:
+                log_event({"event": "idle-error", "error": str(exc)})
 
     def status(self):
         counts = self.store.counts(self.model_key)
+        if self.loading:
+            mode = "loading_" + self.loading
+        elif self.embedder is not None:
+            mode = "full"
+        elif self.text_embedder is not None:
+            mode = "text"
+        else:
+            mode = "cold"
+        active = self.embedder or self.text_embedder
         return {
             "ok": True,
             "version": VERSION,
             "model": self.model_name,
             "modelPath": self.model_path,
             "modelKey": self.model_key,
-            "device": self.embedder.device.type if self.embedder else self.args.device,
-            "dtype": self.args.dtype,
+            "mode": mode,
+            "loading": self.loading,
+            "textLoaded": self.text_embedder is not None,
+            "fullLoaded": self.embedder is not None,
+            "device": (active.device.type if active is not None else "none"),
+            "dtype": (str(active.dtype).replace("torch.", "") if active is not None else ""),
             "dim": self.dim or int(self.store.get_meta("dim") or 0),
             "indexed": counts,
             "job": self.job.snapshot(),
+            "lastUsedAt": self.last_used_at * 1000,
+            "idleSeconds": round(max(0.0, time.time() - self.last_used_at), 1),
             "startedAt": self.started_at * 1000,
             "db": self.store.path,
         }
+
+    def missing(self, payload):
+        """Return items with no vector, or whose file changed.
+
+        This runs before the vision model is loaded, so background scheduling
+        can decide whether a batch is worth waking the GPU for.
+        """
+        items = payload.get("items") or []
+        if not isinstance(items, list):
+            return {"ok": False, "error": "items 必须是数组"}
+        existing = self.store.existing_ids(self.model_key)
+        out = []
+        for item in items:
+            media_id = str(item.get("id") or "")
+            path = str(item.get("path") or "")
+            if not media_id or not path:
+                continue
+            try:
+                stat = os.stat(path)
+            except Exception:
+                continue
+            mtime = float(item.get("mtime") or stat.st_mtime * 1000)
+            size = int(item.get("size") or stat.st_size)
+            old = existing.get(media_id)
+            if old:
+                old_mtime, old_size = old
+                if old_size == size and (old_mtime <= 0 or abs(old_mtime - mtime) < 1):
+                    continue
+            out.append(item)
+        return {"ok": True, "items": out, "total": len(out), "indexed": len(existing)}
 
     def index(self, payload):
         if self.job.thread and self.job.thread.is_alive():
@@ -720,13 +940,20 @@ class Service:
             self.job.current = ""
             self._update_speed(started)
             self._save_job()
+            # A batch job is the only reason to hold the full vision model.
+            # Drop it immediately so games/other GPU work get the VRAM back.
+            with self.embedder_lock:
+                if self.embedder is not None:
+                    self._drop_full_locked()
+                    self._collect()
+                    log_event({"event": "model-release", "mode": "after-index"})
 
     def _update_speed(self, started):
         elapsed = max(0.01, time.time() - started)
         self.job.speed = self.job.done / elapsed
 
     def tag_preview(self, payload):
-        embedder = self.ensure_embedder()
+        embedder = self.ensure_text()
         name = str(payload.get("name") or "").strip() or "未命名"
         prompts = payload.get("prompts")
         if not isinstance(prompts, list) or not prompts:
@@ -829,7 +1056,7 @@ class Service:
         return self.tag_preview(payload)
 
     def search(self, payload):
-        embedder = self.ensure_embedder()
+        embedder = self.ensure_text()
         query = str(payload.get("query") or "").strip()
         if not query:
             return {"ok": False, "error": "请输入搜索词"}
@@ -868,7 +1095,7 @@ class Service:
 
     def search_stream(self, payload):
         """Yield NDJSON-friendly events so the UI can paint hits as they arrive."""
-        embedder = self.ensure_embedder()
+        embedder = self.ensure_text()
         query = str(payload.get("query") or "").strip()
         if not query:
             yield {"type": "error", "error": "请输入搜索词"}
@@ -1066,6 +1293,17 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             body = self._body()
+            if path == "/warm":
+                mode = str(body.get("mode") or "text").lower()
+                if mode == "full":
+                    SERVICE.ensure_full()
+                else:
+                    SERVICE.ensure_text()
+                return self._json(200, {"ok": True, "status": SERVICE.status()})
+            if path == "/release":
+                return self._json(200, SERVICE.release(body.get("mode") or "all"))
+            if path == "/missing":
+                return self._json(200, SERVICE.missing(body))
             if path == "/index":
                 return self._json(200, SERVICE.index(body))
             if path == "/cancel":
@@ -1128,12 +1366,8 @@ def main():
     args = parser.parse_args()
     global SERVICE
     SERVICE = Service(args)
-    # Load the model before announcing readiness, so the first click is fast.
-    try:
-        SERVICE.ensure_embedder()
-    except Exception as exc:
-        log_event({"event": "error", "error": str(exc), "trace": traceback.format_exc()[-2500:]})
-        sys.exit(2)
+    # Announce readiness immediately. Models are loaded lazily: the text tower
+    # for search/tag prompts, the full vision tower only for batch indexing.
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
     port = httpd.server_address[1]
@@ -1142,8 +1376,9 @@ def main():
         "port": port,
         "version": VERSION,
         "model": SERVICE.model_name,
-        "device": SERVICE.embedder.device.type,
-        "dim": SERVICE.dim,
+        "device": args.device,
+        "dim": 0,
+        "lazy": True,
     })
     try:
         httpd.serve_forever(poll_interval=0.4)

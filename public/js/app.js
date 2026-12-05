@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   watchFolder: true,
   showBlocked: false,
   privacyMode: false,
+  backgroundMode: true,
   random: {
     type: 'all',
     duration: 'any',
@@ -94,6 +95,9 @@ const state = {
   metaQueue: new Map(),
   metaTimer: 0,
   aiStatus: null,
+  aiWarming: false,
+  aiWarmedAt: 0,
+  aiIndicatorTimer: 0,
   aiInstalling: false,
   aiInstallTimer: 0,
   aiJob: null,
@@ -219,7 +223,7 @@ function cacheEls() {
     'settingImageDuration', 'settingHoverDelay', 'settingVolume', 'settingAutoplay',
     'randomType', 'randomDuration', 'randomRecency', 'randomAffinity', 'randomStrength', 'randomStrengthValue',
     'randomLikedOnly', 'randomStackMode', 'settingGridSize', 'settingTheme', 'settingWatchFolder',
-    'settingShowBlocked', 'settingPrivacy', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
+    'settingShowBlocked', 'settingPrivacy', 'settingBackgroundMode', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
     'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
     'tagsBtn', 'tagFilterBtn', 'tagFilterHint', 'tagFilterMode', 'tagFilterChips', 'clearTagFilterBtn',
@@ -228,7 +232,7 @@ function cacheEls() {
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
     'extensionDialog', 'extensionPath', 'copyExtensionPath', 'installEdgeExtBtn', 'installChromeExtBtn',
     'extensionInstallBtn',
-    'aiBtn', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
+    'aiBtn', 'aiIndicator', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
     'aiInstallLog', 'aiIndexCount', 'aiIndexBtn', 'aiReindexBtn', 'aiCancelIndexBtn', 'aiProgress', 'aiBarFill',
     'aiProgressText', 'aiSearchInput', 'aiSearchBtn', 'aiSearchResults', 'aiMapBtn',
     'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
@@ -288,6 +292,7 @@ function bindUi() {
   els.privacyBtn.addEventListener('click', () => setSetting('privacyMode', !state.settings.privacyMode));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
   els.aiBtn.addEventListener('click', () => openAiDialog());
+  if (els.aiIndicator) els.aiIndicator.addEventListener('click', () => openAiDialog());
   els.aiEnableBtn.addEventListener('click', () => toggleAiEnabled(true));
   els.aiInstallBtn.addEventListener('click', () => installAi());
   els.aiIndexBtn.addEventListener('click', () => startAiIndex(false));
@@ -540,6 +545,7 @@ function bindUi() {
   els.settingWatchFolder.addEventListener('change', () => setSetting('watchFolder', els.settingWatchFolder.checked));
   els.settingShowBlocked.addEventListener('change', () => setSetting('showBlocked', els.settingShowBlocked.checked));
   els.settingPrivacy.addEventListener('change', () => setSetting('privacyMode', els.settingPrivacy.checked));
+  els.settingBackgroundMode.addEventListener('change', () => setSetting('backgroundMode', els.settingBackgroundMode.checked));
 
   els.randomType.addEventListener('change', () => setSetting('random.type', els.randomType.value));
   els.randomDuration.addEventListener('change', () => setSetting('random.duration', els.randomDuration.value));
@@ -552,6 +558,9 @@ function bindUi() {
   });
   els.randomLikedOnly.addEventListener('change', () => setSetting('random.likedOnly', els.randomLikedOnly.checked));
   els.randomStackMode.addEventListener('change', () => setSetting('random.stackMode', els.randomStackMode.value));
+
+  window.addEventListener('focus', () => { if (state.ready) warmAiText(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.ready) warmAiText(); });
 
   els.resetGroupsBtn.addEventListener('click', () => resetGroups());
   els.resetStateBtn.addEventListener('click', () => resetMarks());
@@ -643,7 +652,12 @@ async function init() {
   state.ready = true;
   syncSettingsUi();
   updateWatchStatus();
-  if (state.settings.ai && state.settings.ai.enabled) refreshAiStatus({ quiet: true });
+  if (state.settings.ai && state.settings.ai.enabled) {
+    refreshAiStatus({ quiet: true }).then(() => {
+      startAiIndicatorPoll();
+      warmAiText();
+    });
+  }
 }
 
 function applyServerState(serverState) {
@@ -705,6 +719,7 @@ function syncSettingsUi() {
   els.settingTheme.value = s.theme || 'dark';
   els.settingWatchFolder.checked = !!s.watchFolder;
   els.settingShowBlocked.checked = !!s.showBlocked;
+  if (els.settingBackgroundMode) els.settingBackgroundMode.checked = s.backgroundMode !== false;
   applyPrivacyMode(!!s.privacyMode, { silent: true });
   if (els.settingAiEnabled) els.settingAiEnabled.checked = !!(s.ai && s.ai.enabled);
   applyAiStatusUi();
@@ -2442,6 +2457,84 @@ function aiJobResumable(job) {
   return done > 0 && done < total && (job.status === 'interrupted' || job.status === 'cancelled' || job.status === 'error');
 }
 
+function aiIndicatorJob() {
+  return state.aiJob || (state.aiStatus && (state.aiStatus.job || state.aiStatus.lastJob)) || null;
+}
+
+function applyAiIndicatorUi() {
+  const button = els.aiIndicator;
+  if (!button) return;
+  const status = state.aiStatus || null;
+  const enabled = aiEnabled() && !!(status && status.installed);
+  button.hidden = !enabled;
+  if (!enabled) {
+    button.className = 'ai-indicator';
+    button.title = 'AI 状态';
+    return;
+  }
+  const health = (status && status.health) || {};
+  const job = aiIndicatorJob();
+  const jobRunning = !!(job && job.status === 'running');
+  const loading = !!(state.aiWarming || health.loading || /^loading_/.test(String(health.mode || '')));
+  const full = !!(health.fullLoaded || health.mode === 'full' || jobRunning);
+  const text = !!(health.textLoaded || full);
+  button.className = 'ai-indicator'
+    + (text && !full ? ' is-text has-text' : '')
+    + (full ? ' is-full has-text has-full' : '')
+    + (loading ? ' is-loading' : '')
+    + (jobRunning ? ' is-indexing' : '');
+  if (jobRunning && job.total) {
+    const percent = Math.round(clamp((job.done / job.total) * 100, 0, 100));
+    button.title = 'AI 索引中 · ' + percent + '%（' + (job.done || 0) + ' / ' + job.total + '）';
+  } else if (loading) {
+    button.title = health.mode === 'loading_full' ? 'AI 索引模型加载中…' : 'AI 文本塔加载中…';
+  } else if (full) {
+    button.title = 'AI 索引模型已加载（GPU）· 点击打开 AI 面板';
+  } else if (text) {
+    button.title = 'AI 文本塔已加载（CPU）· 搜索即时可用';
+  } else if (status.running) {
+    button.title = 'AI 服务已就绪，模型未加载 · 点击打开 AI 面板';
+  } else {
+    button.title = 'AI 已安装，激活时加载文本塔 · 点击打开 AI 面板';
+  }
+}
+
+function startAiIndicatorPoll() {
+  if (state.aiIndicatorTimer) return;
+  state.aiIndicatorTimer = setInterval(() => {
+    if (document.hidden) return;
+    if (!aiEnabled() || !aiInstalled()) return;
+    refreshAiStatus({ quiet: true });
+  }, 5000);
+}
+
+async function warmAiText(options = {}) {
+  if (!aiEnabled() || !aiInstalled()) return null;
+  if (state.aiWarming) return state.aiWarmPromise;
+  const health = (state.aiStatus && state.aiStatus.health) || {};
+  if (!options.force && (health.textLoaded || health.fullLoaded)) {
+    state.aiWarmedAt = Date.now();
+    return null;
+  }
+  if (!options.force && state.aiWarmedAt && Date.now() - state.aiWarmedAt < 30000) return null;
+  state.aiWarming = true;
+  applyAiIndicatorUi();
+  const task = api('/api/ai/warm', { body: { mode: 'text' } })
+    .then((data) => {
+      if (data && data.status) state.aiStatus = data.status;
+      state.aiWarmedAt = Date.now();
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      state.aiWarming = false;
+      state.aiWarmPromise = null;
+      applyAiIndicatorUi();
+    });
+  state.aiWarmPromise = task;
+  return task;
+}
+
 function applyAiStatusUi() {
   if (!els.aiStatusTitle) return;
   const status = state.aiStatus;
@@ -2456,6 +2549,8 @@ function applyAiStatusUi() {
   const counts = (status && status.health && status.health.indexed) || (status && status.indexed) || null;
   const eligible = aiEligibleCount();
 
+  const health = (status && status.health) || {};
+  const modelMode = String(health.mode || 'cold');
   els.settingAiEnabled.checked = enabled;
   if (els.settingAiStatus) {
     els.settingAiStatus.textContent = !enabled
@@ -2465,7 +2560,13 @@ function applyAiStatusUi() {
         : !installed
           ? '已开启，还需要下载 AI 运行环境和模型。'
           : running
-            ? 'AI 已就绪 · ' + String((status && status.health && status.health.device) || status.device || 'cuda').toUpperCase()
+            ? (modelMode === 'full'
+              ? 'AI 已就绪 · GPU 索引模型'
+              : modelMode === 'text'
+                ? 'AI 已就绪 · CPU 文本塔'
+                : modelMode.startsWith('loading_')
+                  ? 'AI 模型加载中…'
+                  : 'AI 服务已就绪 · 模型按需加载')
             : '已安装，建立索引或搜索时会自动启动。';
   }
 
@@ -2563,6 +2664,7 @@ function applyAiStatusUi() {
     els.aiProgress.hidden = true;
   }
   updateSearchAffordance();
+  applyAiIndicatorUi();
 }
 
 async function refreshAiStatus(options = {}) {
@@ -2612,6 +2714,8 @@ async function toggleAiEnabled(value) {
       if (!aiInstalled()) {
         openSideDialog(els.aiDialog);
         refreshAiStatus({ quiet: true });
+      } else {
+        warmAiText({ force: true });
       }
     }
   } catch (err) {
@@ -3844,6 +3948,7 @@ async function setSetting(path, value, options = {}) {
     player.showBlocked = !!value;
     if (!value) pruneBlockedFromPlayer();
   }
+  if (path === 'backgroundMode') els.settingBackgroundMode.checked = !!value;
   if (path === 'watchFolder') {
     els.settingWatchFolder.checked = !!value;
     state.watchActive = !!value;

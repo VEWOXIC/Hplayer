@@ -7,6 +7,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -16,9 +17,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HolyPlayer")]
 [assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
 [assembly: AssemblyProduct("HolyPlayer")]
-[assembly: AssemblyVersion("0.15.0.0")]
-[assembly: AssemblyFileVersion("0.15.0.0")]
-[assembly: AssemblyInformationalVersion("0.15.0")]
+[assembly: AssemblyVersion("0.16.0.0")]
+[assembly: AssemblyFileVersion("0.16.0.0")]
+[assembly: AssemblyInformationalVersion("0.16.0")]
 
 namespace HolyPlayer
 {
@@ -94,6 +95,9 @@ namespace HolyPlayer
         private readonly Queue<string> _recentServerLog = new Queue<string>();
         private StreamWriter _serverLog;
         private readonly string _appDir = AppDomain.CurrentDomain.BaseDirectory;
+        private NotifyIcon _tray;
+        private Icon _appIcon;
+        private bool _trayTipShown;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -131,12 +135,30 @@ namespace HolyPlayer
             string iconPath = Path.Combine(_appDir, "app.ico");
             if (File.Exists(iconPath))
             {
-                try { Icon = new Icon(iconPath); } catch { }
+                try { _appIcon = new Icon(iconPath); Icon = _appIcon; } catch { }
             }
+            if (_appIcon == null) _appIcon = SystemIcons.Application;
+
+            _tray = new NotifyIcon
+            {
+                Icon = _appIcon,
+                Text = "HolyPlayer",
+                Visible = true
+            };
+            var trayMenu = new ContextMenuStrip();
+            trayMenu.Items.Add("打开 HolyPlayer", null, (s, e) => RestoreFromTray());
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("退出", null, (s, e) => ExitFromTray());
+            _tray.ContextMenuStrip = trayMenu;
+            _tray.DoubleClick += (s, e) => RestoreFromTray();
 
             Shown += OnShown;
             FormClosing += OnFormClosing;
-            FormClosed += (s, e) => StopServer();
+            FormClosed += (s, e) =>
+            {
+                StopServer();
+                try { _tray.Visible = false; _tray.Dispose(); } catch { }
+            };
         }
 
         private async void OnShown(object sender, EventArgs e)
@@ -353,11 +375,60 @@ namespace HolyPlayer
                 StopServer();
                 return;
             }
-            e.Cancel = true;
-            Hide();
-            StopServer();
+            if (BackgroundModeEnabled())
+            {
+                e.Cancel = true;
+                Hide();
+                if (!_trayTipShown)
+                {
+                    _trayTipShown = true;
+                    try
+                    {
+                        _tray.ShowBalloonTip(2200, "HolyPlayer 仍在后台",
+                            "媒体服务与插件入库监听继续运行；AI 模型仍会按空闲规则自动释放。",
+                            ToolTipIcon.Info);
+                    }
+                    catch { }
+                }
+                return;
+            }
             _allowClose = true;
+            StopServer();
+        }
+
+        private bool BackgroundModeEnabled()
+        {
+            try
+            {
+                string stateFile = Path.Combine(_appDir, "data", "state.json");
+                if (!File.Exists(stateFile)) return true;
+                string json = File.ReadAllText(stateFile, Encoding.UTF8);
+                var match = Regex.Match(json, "\"backgroundMode\"\\s*:\\s*(true|false)");
+                if (match.Success) return match.Groups[1].Value == "true";
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Read backgroundMode failed: " + ex.Message);
+            }
+            return true;
+        }
+
+        private void RestoreFromTray()
+        {
+            if (IsDisposed) return;
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        private void ExitFromTray()
+        {
+            _allowClose = true;
+            StopServer();
+            try { _tray.Visible = false; } catch { }
             Close();
+            Application.Exit();
         }
 
         private void StopServer()

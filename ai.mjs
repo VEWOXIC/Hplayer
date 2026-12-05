@@ -68,6 +68,9 @@ export function createAIService(options = {}) {
   let lastReady = null;
   let installChild = null;
   let installLog = '';
+  let lastUseAt = Date.now();
+  let activeRequests = 0;
+  let idleTimer = null;
 
   function modelName() {
     const state = options.getState ? options.getState() : null;
@@ -136,6 +139,26 @@ export function createAIService(options = {}) {
     };
   }
 
+  function touch() { lastUseAt = Date.now(); }
+
+  function startIdleWatch() {
+    if (idleTimer) return;
+    idleTimer = setInterval(async () => {
+      if (!child || activeRequests > 0) return;
+      if (Date.now() - lastUseAt < 15 * 60 * 1000) return;
+      try {
+        const health = await request('/health', null, 4000);
+        const job = health && health.job;
+        if (job && (job.status === 'running' || job.phase === 'loading')) return;
+      } catch (err) { /* process may already be gone */ }
+      // A real request may have arrived while /health was in flight.
+      if (activeRequests > 0) return;
+      appendLog('[idle] stopping sidecar after 15 minutes\n');
+      try { await stop(); } catch (err) { /* ignore */ }
+    }, 30000);
+    if (idleTimer.unref) idleTimer.unref();
+  }
+
   function appendLog(text) {
     try {
       fs.mkdirSync(dataDir, { recursive: true });
@@ -197,6 +220,8 @@ export function createAIService(options = {}) {
             port = Number(event.port) || 0;
             lastReady = event;
             lastError = '';
+            touch();
+            startIdleWatch();
             if (!settled) { settled = true; clearTimeout(timer); resolve(event); }
           } else if (event.event === 'error') {
             lastError = String(event.error || 'AI 模块启动失败');
@@ -236,7 +261,10 @@ export function createAIService(options = {}) {
 
   async function request(pathname, body = null, timeoutMs = 120000) {
     await start();
-    if (!port) throw new Error('AI 模块端口未就绪');
+    const quiet = pathname === '/health' || pathname === '/job';
+    if (!quiet) touch();
+    activeRequests += 1;
+    if (!port) { activeRequests -= 1; throw new Error('AI 模块端口未就绪'); }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -259,6 +287,10 @@ export function createAIService(options = {}) {
       throw err;
     } finally {
       clearTimeout(timer);
+      activeRequests = Math.max(0, activeRequests - 1);
+      // Health/status polling must not keep the model alive. Only real work
+      // extends the idle deadline.
+      if (!quiet) touch();
     }
   }
 
@@ -292,6 +324,20 @@ export function createAIService(options = {}) {
     return request('/job', null, 10000);
   }
 
+  async function warm(mode = 'text') {
+    await start();
+    return request('/warm', { mode }, 120000);
+  }
+
+  async function release(mode = 'all') {
+    if (!child || !lastReady) return { ok: true, released: [] };
+    return request('/release', { mode }, 10000);
+  }
+
+  async function missing(items) {
+    return request('/missing', { items }, 120000);
+  }
+
   async function index(items, force = false) {
     await start();
     return request('/index', { items, force: !!force }, 30000);
@@ -313,6 +359,8 @@ export function createAIService(options = {}) {
   async function* searchStream(payload) {
     await start();
     if (!port) throw new Error('AI 模块端口未就绪');
+    touch();
+    activeRequests += 1;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 180000);
     let reader = null;
@@ -355,6 +403,8 @@ export function createAIService(options = {}) {
       throw err;
     } finally {
       clearTimeout(timer);
+      activeRequests = Math.max(0, activeRequests - 1);
+      touch();
       if (reader) { try { await reader.cancel(); } catch (err) { /* ignore */ } }
     }
   }
@@ -400,8 +450,11 @@ export function createAIService(options = {}) {
     packInfo,
     start,
     stop,
+    warm,
+    release,
     status,
     job,
+    missing,
     index,
     cancel,
     scoreTag,

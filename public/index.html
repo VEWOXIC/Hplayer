@@ -89,6 +89,10 @@
         <button id="aiBtn" class="icon-btn" title="AI 语义 (A)">
           <svg class="icon"><use href="#i-sparkles"></use></svg>
         </button>
+        <button id="aiIndicator" class="ai-indicator" type="button" title="AI 状态" aria-label="AI 状态" hidden>
+          <svg class="icon"><use href="#i-sparkles"></use></svg>
+          <span class="ai-ind-dots" aria-hidden="true"><i data-ai-dot="text"></i><i data-ai-dot="full"></i></span>
+        </button>
         <button id="tagsBtn" class="icon-btn" title="标签管理 (T)">
           <svg class="icon"><use href="#i-tag"></use></svg>
         </button>
@@ -205,7 +209,7 @@
       </div>
       <div class="status-right">
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.15.0</span>
+        <span id="versionLabel" class="version">v0.16.0</span>
       </div>
     </footer>
   </div>
@@ -555,6 +559,8 @@
           <label class="field switch-row"><span>监听文件夹变化</span><input id="settingWatchFolder" type="checkbox" class="switch"></label>
           <label class="field switch-row"><span>隐私模式（悬停时才显示）</span><input id="settingPrivacy" type="checkbox" class="switch"></label>
           <label class="field switch-row"><span>显示屏蔽媒体</span><input id="settingShowBlocked" type="checkbox" class="switch"></label>
+          <label class="field switch-row"><span>关闭窗口后留在托盘</span><input id="settingBackgroundMode" type="checkbox" class="switch"></label>
+          <p class="hint">后台保留媒体服务和插件入库监听；模型仍会按空闲规则自动释放。</p>
         </section>
         <section class="setting-section danger-section">
           <h3>数据</h3>

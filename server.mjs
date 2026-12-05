@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -94,6 +94,7 @@ const DEFAULT_SETTINGS = {
   watchFolder: true,
   showBlocked: false,
   privacyMode: false,
+  backgroundMode: true,
   random: { ...DEFAULT_RANDOM },
   ai: {
     enabled: false,
@@ -219,6 +220,15 @@ let mergeJob = null;
 let sseClients = new Set();
 let activeRequests = 0;
 let lastActivity = Date.now();
+// Human-facing activity, ignoring AI status polling. Used to wait for a quiet
+// window before waking the GPU for a background index batch.
+let lastInteraction = Date.now();
+let aiQueueTimer = 0;
+let aiQueueRunning = false;
+let aiQueueNotBefore = 0;
+const AI_QUEUE_IDLE_MS = Math.max(1000, Number(process.env.HOLYPLAYER_AI_QUEUE_IDLE_MS) || 3 * 60 * 1000);
+const AI_QUEUE_MIN_WEIGHT = Math.max(1, Number(process.env.HOLYPLAYER_AI_QUEUE_MIN_WEIGHT) || 10);
+const AI_QUEUE_BATCH_MAX = 250;
 let stateSaveChain = Promise.resolve();
 
 const ai = createAIService({
@@ -1221,6 +1231,7 @@ async function scanAllSources(options = {}) {
     let lastReport = 0;
     let totalSeen = 0;
     let hadError = false;
+    let touchedMedia = 0;
     const report = (source) => (count) => {
       const t = nowMs();
       if (t - lastReport > 250) {
@@ -1237,9 +1248,14 @@ async function scanAllSources(options = {}) {
           const stat = await fsp.stat(source.path);
           if (!stat.isDirectory()) throw new Error('路径不是文件夹');
           const previous = sourceLibraries.get(source.id);
-          const previousMap = (!force && previous) ? new Map(previous.items.map((item) => [item.path, item])) : new Map();
+          const previousItems = previous ? new Map(previous.items.map((item) => [item.path, item])) : new Map();
+          const previousMap = (!force && previous) ? previousItems : new Map();
           items = await walkMedia(source.path, previousMap, report(source));
           items = items.map((item) => ({ ...item, sourceId: source.id }));
+          for (const item of items) {
+            const old = previousItems.get(item.path);
+            if (!old || old.size !== item.size || Math.abs((old.mtimeMs || 0) - (item.mtimeMs || 0)) > 1) touchedMedia += 1;
+          }
         } catch (err) {
           hadError = true;
           console.error('Source scan failed:', source.path, err.message);
@@ -1275,6 +1291,7 @@ async function scanAllSources(options = {}) {
         stats: lib ? lib.stats : null,
         hadError
       });
+      if (touchedMedia > 0) scheduleAiQueueCheck(15000);
       return lib;
     } catch (err) {
       broadcast({ type: 'scan-error', error: err.message });
@@ -1409,6 +1426,78 @@ function aiIndexItems() {
       height: Number(item.height) || 0,
       duration: Number(item.duration) || 0
     }));
+}
+
+function aiQueueWeight(items) {
+  return items.reduce((sum, item) => sum + (item.kind === 'video' ? 5 : 1), 0);
+}
+
+function scheduleAiQueueCheck(delay = 12000) {
+  if (aiQueueTimer) return;
+  aiQueueTimer = setTimeout(() => {
+    aiQueueTimer = 0;
+    runAiQueueCheck().catch((err) => console.error('AI background queue failed:', err.message));
+  }, Math.max(1000, delay));
+  aiQueueTimer.unref?.();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForAiJob() {
+  for (let i = 0; i < 2160; i += 1) {
+    await sleep(5000);
+    const data = await ai.job();
+    const job = data && data.job;
+    if (!job || job.status !== 'running') return job;
+  }
+  return null;
+}
+
+async function runAiQueueCheck() {
+  if (aiQueueRunning || scanPromise) return;
+  if (!state.settings.ai.enabled) return;
+  const pack = ai.packInfo();
+  if (!pack.installed) return;
+  if (nowMs() < aiQueueNotBefore) {
+    scheduleAiQueueCheck(aiQueueNotBefore - nowMs());
+    return;
+  }
+  const all = aiIndexItems();
+  if (!all.length) return;
+  // This starts the sidecar in its cold, lightweight form: only SQLite is
+  // touched, no vision model and no VRAM.
+  const result = await ai.missing(all);
+  const indexed = Number(result && result.indexed) || 0;
+  // First-time indexing stays an explicit user action; this queue only fills
+  // gaps for people who already have a semantic index.
+  if (!indexed) return;
+  const status = await ai.status();
+  const health = (status && status.health) || {};
+  if (health.job && health.job.status === 'running') return;
+  const missing = (result && result.items) || [];
+  if (aiQueueWeight(missing) < AI_QUEUE_MIN_WEIGHT) return;
+  if (nowMs() - lastInteraction < AI_QUEUE_IDLE_MS) {
+    scheduleAiQueueCheck(AI_QUEUE_IDLE_MS - (nowMs() - lastInteraction) + 2000);
+    return;
+  }
+  const batch = missing.slice(0, AI_QUEUE_BATCH_MAX);
+  aiQueueRunning = true;
+  try {
+    console.log('AI background index: ' + batch.length + ' item(s)');
+    const started = await ai.index(batch, false);
+    if (!started || started.ok === false) throw new Error((started && started.error) || '无法启动后台索引');
+    await waitForAiJob();
+    console.log('AI background index finished.');
+  } catch (err) {
+    console.error('AI background index failed:', err.message);
+  } finally {
+    aiQueueRunning = false;
+    aiQueueNotBefore = nowMs() + 30000;
+    // More gaps may remain after the 250-item cap.
+    scheduleAiQueueCheck(30000);
+  }
 }
 
 async function aiStatusPayload() {
@@ -2816,6 +2905,7 @@ async function handleApi(req, res, pathname, url) {
     if (!['group', 'all'].includes(state.settings.random.stackMode)) state.settings.random.stackMode = 'group';
     if (!['dark', 'light'].includes(state.settings.theme)) state.settings.theme = 'dark';
     state.settings.privacyMode = !!state.settings.privacyMode;
+    state.settings.backgroundMode = state.settings.backgroundMode !== false;
     state.settings.gridLayout = state.settings.gridLayout === 'flow' ? 'flow' : 'grid';
     await saveState();
     if (beforeWatch !== state.settings.watchFolder) {
@@ -3087,6 +3177,25 @@ async function handleApi(req, res, pathname, url) {
     await ai.stop();
     try { return sendJson(res, 200, { ok: true, status: await aiStatusPayload() }); }
     catch (err) { return sendJson(res, 200, { ok: true }); }
+  }
+  if (pathname === '/api/ai/warm' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const result = await ai.warm(body.mode === 'full' ? 'full' : 'text');
+      return sendJson(res, 200, { ok: true, result, status: await aiStatusPayload() });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+  if (pathname === '/api/ai/release' && method === 'POST') {
+    const body = await readJsonBody(req);
+    try {
+      const result = await ai.release(body.mode || 'all');
+      return sendJson(res, 200, { ok: true, result, status: await aiStatusPayload() });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
   }
   if (pathname === '/api/ai/index' && method === 'POST') {
     const body = await readJsonBody(req);
@@ -3505,6 +3614,9 @@ const server = http.createServer(async (req, res) => {
     }
     const url = new URL(req.url || '/', URL_BASE);
     let pathname = url.pathname;
+    if (!/^\/api\/ai\/(status|job)$/.test(pathname) && !pathname.startsWith('/api/events')) {
+      lastInteraction = nowMs();
+    }
     if (pathname.startsWith('/api/thumb/')) {
       const id = decodeURIComponent(pathname.slice('/api/thumb/'.length));
       if (req.method === 'GET' || req.method === 'HEAD') return await serveThumb(req, res, id);
