@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -1399,7 +1399,7 @@ function aiIndexItems() {
       id: item.id,
       path: item.path,
       kind: item.kind,
-      mtime: Number(item.mtime) || 0,
+      mtime: Number(item.mtimeMs) || 0,
       size: Number(item.size) || 0,
       width: Number(item.width) || 0,
       height: Number(item.height) || 0,
@@ -1412,6 +1412,7 @@ async function aiStatusPayload() {
   if (status.running) {
     try { status.job = (await ai.job()).job; } catch (err) { status.job = null; }
   }
+  if (!status.job && status.lastJob) status.job = status.lastJob;
   return status;
 }
 

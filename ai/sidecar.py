@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 
 
 def log_event(payload):
@@ -461,6 +461,27 @@ class JobState:
             self.finished_at = 0.0
             self.cancelled = False
             self.speed = 0.0
+            self.updated_at = 0.0
+            self.interrupted = False
+
+    def restore(self, data):
+        with self.lock:
+            self.id = str(data.get("id") or "")
+            status = str(data.get("status") or "idle")
+            self.status = "interrupted" if status == "running" else status
+            self.phase = "paused" if status == "running" else str(data.get("phase") or "idle")
+            self.total = int(data.get("total") or 0)
+            self.done = int(data.get("done") or 0)
+            self.skipped = int(data.get("skipped") or 0)
+            self.failed = int(data.get("failed") or 0)
+            self.current = ""
+            self.error = str(data.get("error") or "")
+            self.started_at = float(data.get("startedAt") or 0) / 1000.0
+            self.finished_at = float(data.get("finishedAt") or 0) / 1000.0
+            self.cancelled = bool(data.get("cancelled"))
+            self.speed = float(data.get("speed") or 0)
+            self.updated_at = float(data.get("updatedAt") or 0) / 1000.0
+            self.interrupted = self.status == "interrupted"
 
     def snapshot(self):
         with self.lock:
@@ -476,7 +497,10 @@ class JobState:
                 "error": self.error,
                 "startedAt": self.started_at * 1000,
                 "finishedAt": self.finished_at * 1000,
+                "updatedAt": self.updated_at * 1000,
                 "cancelled": self.cancelled,
+                "interrupted": self.interrupted,
+                "resumeAvailable": self.done > 0 and self.done < self.total and self.status in ("interrupted", "cancelled", "error"),
                 "speed": self.speed,
             }
 
@@ -491,8 +515,47 @@ class Service:
         self.embedder = None
         self.embedder_lock = threading.Lock()
         self.job = JobState()
+        self.job_file = os.path.join(args.data_dir, "index-job.json")
+        self._last_job_save = 0.0
+        self._load_job()
         self.started_at = time.time()
         self.dim = 0
+
+    def _load_job(self):
+        try:
+            if not os.path.exists(self.job_file):
+                return
+            with open(self.job_file, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            self.job.restore(data)
+            if self.job.status == "interrupted":
+                # Previous host exited while indexing. Keep done/total so the
+                # next click can continue from the last durable checkpoint.
+                self.job.finished_at = time.time()
+                self.job.updated_at = time.time()
+                self._save_job()
+        except Exception:
+            self.job.reset()
+
+    def _save_job(self):
+        try:
+            data = self.job.snapshot()
+            data["savedAt"] = time.time() * 1000
+            tmp = self.job_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False)
+            os.replace(tmp, self.job_file)
+        except Exception:
+            pass
+
+    def _persist_job(self, force=False):
+        now = time.time()
+        if not force and now - self._last_job_save < 2.0:
+            return
+        self._last_job_save = now
+        with self.job.lock:
+            self.job.updated_at = now
+        self._save_job()
 
     def ensure_embedder(self):
         with self.embedder_lock:
@@ -538,6 +601,10 @@ class Service:
         self.job.phase = "loading"
         self.job.total = len(items)
         self.job.started_at = time.time()
+        self.job.updated_at = time.time()
+        self.job.interrupted = False
+        self._last_job_save = 0.0
+        self._persist_job(True)
         self.job.thread = threading.Thread(target=self._run_index, args=(items, bool(payload.get("force"))), daemon=True)
         self.job.thread.start()
         return {"ok": True, "job": self.job.snapshot()}
@@ -548,6 +615,7 @@ class Service:
             embedder = self.ensure_embedder()
             existing = self.store.existing_ids(self.model_key)
             self.job.phase = "indexing"
+            self._persist_job(True)
             for pos, item in enumerate(items):
                 if self.job.cancelled:
                     break
@@ -556,69 +624,89 @@ class Service:
                 kind = str(item.get("kind") or "image")
                 if not media_id or not path:
                     self.job.failed += 1
+                    self.job.done += 1
+                    self._persist_job()
                     continue
                 try:
                     stat = os.stat(path)
                 except Exception:
                     self.job.failed += 1
+                    self.job.done += 1
                     self.job.current = os.path.basename(path)
+                    self._persist_job()
                     continue
                 mtime = float(item.get("mtime") or stat.st_mtime * 1000)
                 size = int(item.get("size") or stat.st_size)
                 self.job.current = os.path.basename(path)
                 if not force and media_id in existing:
                     old_mtime, old_size = existing[media_id]
-                    if abs(old_mtime - mtime) < 1 and old_size == size:
+                    # Older builds wrote mtime=0 because the bridge sent the
+                    # wrong field. Treat that as "unknown" for one migration
+                    # pass so already-indexed vectors are not recomputed.
+                    if old_size == size and (old_mtime <= 0 or abs(old_mtime - mtime) < 1):
                         self.job.skipped += 1
                         self.job.done += 1
                         self._update_speed(started)
+                        self._persist_job()
                         continue
-                if kind == "image":
-                    image = load_image(path)
-                    vec = embedder.images([image])[0]
-                    self.store.upsert_media(item, vec, self.model_key, frame_count=1)
-                elif kind == "video":
-                    duration = float(item.get("duration") or 0)
-                    segs = video_segments(path, duration)
-                    segment_rows = []
-                    segment_vectors = []
-                    total_frames = 0
-                    for idx, (seg_start, seg_end, times) in enumerate(segs):
-                        frames, count = read_video_frames(path, times)
-                        total_frames += count
-                        if not frames:
-                            continue
-                        vec = embedder.images(frames).mean(axis=0)
-                        vec = l2norm(vec)
-                        segment_rows.append({"idx": idx, "start": seg_start, "end": seg_end, "vector": vec})
-                        segment_vectors.append((vec, max(0.01, seg_end - seg_start)))
-                    if not segment_rows:
-                        raise RuntimeError("无法从视频中读取画面")
-                    # Merge adjacent, visually near-identical segments; keep distant scenes.
-                    merged = []
-                    for row in segment_rows:
-                        if merged and float(np.dot(merged[-1]["vector"], row["vector"])) >= 0.92:
-                            prev = merged[-1]
-                            weight_prev = max(0.01, prev["end"] - prev["start"])
-                            weight_row = max(0.01, row["end"] - row["start"])
-                            total = weight_prev + weight_row
-                            prev["vector"] = l2norm((prev["vector"] * weight_prev + row["vector"] * weight_row) / total)
-                            prev["end"] = row["end"]
-                        else:
-                            merged.append(dict(row))
-                    overall = l2norm(np.average(
-                        np.vstack([row["vector"] for row in merged]),
-                        axis=0,
-                        weights=[max(0.01, row["end"] - row["start"]) for row in merged],
-                    ))
-                    self.store.upsert_media(item, overall, self.model_key, segments=merged, frame_count=total_frames)
-                else:
-                    self.job.skipped += 1
+                try:
+                    if kind == "image":
+                        image = load_image(path)
+                        vec = embedder.images([image])[0]
+                        self.store.upsert_media(item, vec, self.model_key, frame_count=1)
+                    elif kind == "video":
+                        duration = float(item.get("duration") or 0)
+                        segs = video_segments(path, duration)
+                        segment_rows = []
+                        segment_vectors = []
+                        total_frames = 0
+                        for idx, (seg_start, seg_end, times) in enumerate(segs):
+                            frames, count = read_video_frames(path, times)
+                            total_frames += count
+                            if not frames:
+                                continue
+                            vec = embedder.images(frames).mean(axis=0)
+                            vec = l2norm(vec)
+                            segment_rows.append({"idx": idx, "start": seg_start, "end": seg_end, "vector": vec})
+                            segment_vectors.append((vec, max(0.01, seg_end - seg_start)))
+                        if not segment_rows:
+                            raise RuntimeError("无法从视频中读取画面")
+                        # Merge adjacent, visually near-identical segments; keep distant scenes.
+                        merged = []
+                        for row in segment_rows:
+                            if merged and float(np.dot(merged[-1]["vector"], row["vector"])) >= 0.92:
+                                prev = merged[-1]
+                                weight_prev = max(0.01, prev["end"] - prev["start"])
+                                weight_row = max(0.01, row["end"] - row["start"])
+                                total = weight_prev + weight_row
+                                prev["vector"] = l2norm((prev["vector"] * weight_prev + row["vector"] * weight_row) / total)
+                                prev["end"] = row["end"]
+                            else:
+                                merged.append(dict(row))
+                        overall = l2norm(np.average(
+                            np.vstack([row["vector"] for row in merged]),
+                            axis=0,
+                            weights=[max(0.01, row["end"] - row["start"]) for row in merged],
+                        ))
+                        self.store.upsert_media(item, overall, self.model_key, segments=merged, frame_count=total_frames)
+                    else:
+                        self.job.skipped += 1
+                        self.job.done += 1
+                        self._persist_job()
+                        continue
+                except Exception as exc:
+                    # One broken/unsupported video must not abort the whole
+                    # library. Count it, record it, and continue so the job can
+                    # finish and future runs can resume around it.
+                    self.job.failed += 1
                     self.job.done += 1
+                    log_event({"event": "item-error", "id": media_id, "path": path, "error": str(exc)})
+                    self._persist_job()
                     continue
                 self.job.done += 1
                 if self.job.done % 3 == 0:
                     self._update_speed(started)
+                self._persist_job()
             self.job.phase = "done"
             self.job.status = "cancelled" if self.job.cancelled else "done"
         except Exception as exc:
@@ -628,8 +716,10 @@ class Service:
             log_event({"event": "job-error", "error": str(exc), "trace": traceback.format_exc()[-2000:]})
         finally:
             self.job.finished_at = time.time()
+            self.job.updated_at = time.time()
             self.job.current = ""
             self._update_speed(started)
+            self._save_job()
 
     def _update_speed(self, started):
         elapsed = max(0.01, time.time() - started)
@@ -980,6 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, SERVICE.index(body))
             if path == "/cancel":
                 SERVICE.job.cancelled = True
+                SERVICE.job.updated_at = time.time()
+                SERVICE._save_job()
                 return self._json(200, {"ok": True, "job": SERVICE.job.snapshot()})
             if path == "/score":
                 return self._json(200, SERVICE.tag_preview(body))

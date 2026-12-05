@@ -1936,15 +1936,25 @@ function aiJobRunning() {
   return !!(state.aiJob && state.aiJob.status === 'running');
 }
 
+function aiJobResumable(job) {
+  if (!job || job.status === 'running') return false;
+  if (job.resumeAvailable === true) return true;
+  const done = Number(job.done) || 0;
+  const total = Number(job.total) || 0;
+  return done > 0 && done < total && (job.status === 'interrupted' || job.status === 'cancelled' || job.status === 'error');
+}
+
 function applyAiStatusUi() {
   if (!els.aiStatusTitle) return;
   const status = state.aiStatus;
+  const checking = !status;
   const enabled = aiEnabled();
   const installed = !!(status && status.installed);
   const running = !!(status && status.running);
   const installRunning = !!(state.aiInstalling || (status && status.installRunning));
-  const job = state.aiJob || (status && status.job) || null;
+  const job = state.aiJob || (status && (status.job || status.lastJob)) || null;
   const jobRunning = !!(job && job.status === 'running');
+  const resumable = aiJobResumable(job);
   const counts = (status && status.health && status.health.indexed) || (status && status.indexed) || null;
   const eligible = aiEligibleCount();
 
@@ -1952,24 +1962,29 @@ function applyAiStatusUi() {
   if (els.settingAiStatus) {
     els.settingAiStatus.textContent = !enabled
       ? '按需安装，图片和视频不会离开本机。'
-      : !installed
-        ? '已开启，还需要下载 AI 运行环境和模型。'
-        : running
-          ? 'AI 已就绪 · ' + String((status && status.health && status.health.device) || status.device || 'cuda').toUpperCase()
-          : '已安装，建立索引或搜索时会自动启动。';
+      : checking
+        ? '正在检查本地模型和运行环境…'
+        : !installed
+          ? '已开启，还需要下载 AI 运行环境和模型。'
+          : running
+            ? 'AI 已就绪 · ' + String((status && status.health && status.health.device) || status.device || 'cuda').toUpperCase()
+            : '已安装，建立索引或搜索时会自动启动。';
   }
 
   els.aiStatusDot.classList.toggle('on', !!(enabled && installed && running));
-  els.aiStatusDot.classList.toggle('warn', !!(enabled && (!installed || installRunning)));
+  els.aiStatusDot.classList.toggle('warn', !!(enabled && (checking || !installed || installRunning)));
   if (!enabled) {
     els.aiStatusTitle.textContent = 'AI 模块未开启';
     els.aiStatusText.textContent = '按需安装，不会影响普通浏览和播放。';
-  } else if (!installed) {
-    els.aiStatusTitle.textContent = '还需要安装 AI 运行环境';
-    els.aiStatusText.textContent = '缺少：' + ((status && status.missing && status.missing.join('、')) || 'AI 包') + '。安装约 4 GB，全部保存在本机。';
   } else if (jobRunning) {
     els.aiStatusTitle.textContent = job.phase === 'loading' ? '正在启动模型…' : '正在建立语义索引';
     els.aiStatusText.textContent = job.current ? '正在处理：' + job.current : (job.done + ' / ' + job.total + ' 项');
+  } else if (checking) {
+    els.aiStatusTitle.textContent = '正在检查 AI 组件…';
+    els.aiStatusText.textContent = '读取本地模型和运行环境信息，不会重新下载。';
+  } else if (!installed) {
+    els.aiStatusTitle.textContent = '还需要安装 AI 运行环境';
+    els.aiStatusText.textContent = '缺少：' + ((status && status.missing && status.missing.join('、')) || 'AI 包') + '。安装约 4 GB，全部保存在本机。';
   } else if (running) {
     els.aiStatusTitle.textContent = 'AI 模块已就绪';
     els.aiStatusText.textContent = '模型：' + ((status && status.health && status.health.model) || status.model || 'SigLIP2') + ' · 全部在本机运行';
@@ -1980,7 +1995,7 @@ function applyAiStatusUi() {
 
   els.aiEnableBtn.hidden = enabled;
   els.aiEnableBtn.textContent = '开启';
-  els.aiInstallBtn.hidden = !(enabled && !installed);
+  els.aiInstallBtn.hidden = !(enabled && !checking && !installed);
   els.aiInstallBtn.disabled = installRunning;
   els.aiInstallBtn.textContent = installRunning ? '安装中…' : '下载并安装';
   if (els.aiInstallLog) {
@@ -1995,19 +2010,24 @@ function applyAiStatusUi() {
   }
 
   let indexText = '未建立索引';
-  if (counts && counts.indexed) {
+  if (jobRunning) {
+    indexText = '索引中 · ' + (job.done || 0) + ' / ' + (job.total || 0);
+  } else if (resumable) {
+    indexText = '上次中断 · ' + (job.done || 0) + ' / ' + (job.total || 0) + ' 项';
+  } else if (counts && counts.indexed) {
     indexText = '已索引 ' + counts.indexed + ' 项（图片 ' + (counts.images || 0) + ' · 视频 ' + (counts.videos || 0) + '）';
   } else if (eligible) {
     indexText = '可索引 ' + eligible + ' 项';
   }
-  if (jobRunning) indexText = '索引中 · ' + (job.done || 0) + ' / ' + (job.total || 0);
   els.aiIndexCount.textContent = indexText;
 
-  els.aiIndexBtn.disabled = !enabled || !installed || jobRunning;
-  els.aiReindexBtn.disabled = !enabled || !installed || jobRunning;
+  els.aiIndexBtn.disabled = !enabled || !installed || jobRunning || checking;
+  els.aiIndexBtn.textContent = resumable ? '继续索引' : '建立索引';
+  els.aiIndexBtn.title = resumable ? '从上次中断的位置继续，不会重新处理已经完成的媒体' : '为媒体建立语义索引';
+  els.aiReindexBtn.disabled = !enabled || !installed || jobRunning || checking;
   els.aiCancelIndexBtn.hidden = !jobRunning;
-  els.aiSearchBtn.disabled = !enabled || !installed;
-  els.aiMapBtn.disabled = !enabled || !installed;
+  els.aiSearchBtn.disabled = !enabled || !installed || checking;
+  els.aiMapBtn.disabled = !enabled || !installed || checking;
   if (els.playerSimilarBtn) els.playerSimilarBtn.hidden = !(enabled && installed);
 
   if (jobRunning) {
@@ -2017,11 +2037,15 @@ function applyAiStatusUi() {
     const bits = [];
     if (job.phase === 'loading') bits.push('正在加载模型…');
     else bits.push('正在分析 ' + (job.done || 0) + ' / ' + (job.total || 0));
-    if (job.skipped) bits.push('跳过 ' + job.skipped);
+    if (job.skipped) bits.push('已跳过 ' + job.skipped);
     if (job.failed) bits.push('失败 ' + job.failed);
     if (job.speed) bits.push(job.speed.toFixed(1) + ' 项/秒');
     if (job.current) bits.push(job.current);
     els.aiProgressText.textContent = bits.join(' · ');
+  } else if (resumable) {
+    els.aiProgress.hidden = false;
+    els.aiBarFill.style.width = clamp(job.total ? (job.done / job.total) * 100 : 0, 0, 100) + '%';
+    els.aiProgressText.textContent = '上次中断：已处理 ' + (job.done || 0) + ' / ' + (job.total || 0) + ' 项，点击「继续索引」从断点继续' + (job.error ? '（' + job.error + '）' : '');
   } else if (job && job.status === 'error') {
     els.aiProgress.hidden = true;
     els.aiProgressText.textContent = '索引失败：' + (job.error || '未知错误');
@@ -2029,6 +2053,10 @@ function applyAiStatusUi() {
     els.aiProgress.hidden = false;
     els.aiBarFill.style.width = '100%';
     els.aiProgressText.textContent = '索引完成：处理 ' + job.done + ' 项，跳过 ' + job.skipped + ' 项' + (job.failed ? '，失败 ' + job.failed + ' 项' : '');
+  } else if (job && job.status === 'interrupted') {
+    els.aiProgress.hidden = false;
+    els.aiBarFill.style.width = '0%';
+    els.aiProgressText.textContent = '上次索引没有完成，点击「继续索引」重试。';
   } else if (job && job.status === 'cancelled') {
     els.aiProgress.hidden = false;
     els.aiBarFill.style.width = clamp(job.total ? (job.done / job.total) * 100 : 0, 0, 100) + '%';
@@ -2040,6 +2068,7 @@ function applyAiStatusUi() {
 }
 
 async function refreshAiStatus(options = {}) {
+  const attempt = Number(options.attempt) || 0;
   try {
     const data = await api('/api/ai/status');
     state.aiStatus = data;
@@ -2050,8 +2079,16 @@ async function refreshAiStatus(options = {}) {
     if (!options.quiet) updateStatus();
     return data;
   } catch (err) {
+    // A cold start can briefly fail while the local server is still warming up.
+    // Retry before treating a model as missing; a false "not installed" banner
+    // is much worse than a short checking state.
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 300 + attempt * 350));
+      return refreshAiStatus({ ...options, attempt: attempt + 1 });
+    }
     if (!options.quiet) toast(err.message || '无法读取 AI 状态', { type: 'error' });
-    state.aiStatus = null;
+    // Keep the last good status if we had one. The UI shows a checking state
+    // when there is no status at all, never a download prompt.
     applyAiStatusUi();
     return null;
   }
@@ -2129,9 +2166,20 @@ async function startAiIndex(force) {
   if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
   if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
   if (aiJobRunning()) return;
+  const previous = state.aiJob;
+  const resuming = !force && aiJobResumable(previous);
   clearTimeout(state.aiPollTimer);
-  state.aiJob = { status: 'running', phase: 'loading', total: 0, done: 0, skipped: 0, failed: 0, current: '正在加载模型…' };
+  state.aiJob = {
+    status: 'running',
+    phase: 'loading',
+    total: resuming ? (previous.total || 0) : 0,
+    done: resuming ? (previous.done || 0) : 0,
+    skipped: 0,
+    failed: 0,
+    current: resuming ? '正在继续上次的索引…' : '正在加载模型…'
+  };
   applyAiStatusUi();
+  if (resuming) toast('继续上次索引，已经处理过的媒体会自动跳过');
   try {
     const data = await api('/api/ai/index', { body: { force: !!force } });
     state.aiJob = (data.result && data.result.job) || (data.status && data.status.job) || state.aiJob;

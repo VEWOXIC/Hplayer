@@ -18,6 +18,18 @@ function fileSize(file) {
   catch (err) { return 0; }
 }
 
+function readIndexJob(file) {
+  const data = readJson(file, null);
+  if (!data || typeof data !== 'object') return null;
+  if (data.status === 'running') {
+    data.status = 'interrupted';
+    data.phase = 'paused';
+    data.interrupted = true;
+    data.resumeAvailable = Number(data.done) > 0 && Number(data.done) < Number(data.total);
+  }
+  return data;
+}
+
 function dirHasModel(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
   if (!fs.existsSync(path.join(dir, 'config.json'))) return false;
@@ -104,6 +116,7 @@ export function createAIService(options = {}) {
 
   function statusLocal() {
     const pack = packInfo();
+    const lastJob = readIndexJob(path.join(aiDataDir, 'index-job.json'));
     return {
       enabled: !!(options.getState && options.getState() && options.getState().settings && options.getState().settings.ai && options.getState().settings.ai.enabled),
       installed: pack.installed,
@@ -116,6 +129,7 @@ export function createAIService(options = {}) {
       running: !!child && !!lastReady,
       port: port || 0,
       health: lastReady,
+      lastJob,
       lastError,
       installRunning: !!installChild,
       installLog: installLog.slice(-4000)
@@ -272,7 +286,9 @@ export function createAIService(options = {}) {
   }
 
   async function job() {
-    if (!child || !lastReady) return { ok: true, job: null, running: false };
+    if (!child || !lastReady) {
+      return { ok: true, job: readIndexJob(path.join(aiDataDir, 'index-job.json')), running: false };
+    }
     return request('/job', null, 10000);
   }
 
