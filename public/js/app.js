@@ -1645,6 +1645,7 @@ function renderCardTagDots(items, card, entry) {
     if (!card || !entry) return null;
     const add = el('button', 'tag-dot tag-dot-add');
     add.type = 'button';
+    add.tabIndex = -1;
     add.title = '添加标签';
     add.setAttribute('aria-label', '添加标签');
     add.addEventListener('click', (event) => {
