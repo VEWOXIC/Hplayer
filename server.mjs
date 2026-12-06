@@ -19,12 +19,14 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.16.2';
+const VERSION = '0.16.3';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
 const NO_IDLE = process.env.HOLYPLAYER_NO_IDLE === '1';
 const HOST_PIPE = process.env.HOLYPLAYER_HOST_PIPE === '1';
+const IDLE_TIMEOUT_MS = Math.max(1000, Number(process.env.HOLYPLAYER_IDLE_MS) || 15 * 60 * 1000);
+const IDLE_CHECK_MS = Math.max(250, Number(process.env.HOLYPLAYER_IDLE_CHECK_MS) || 60000);
 const URL_BASE = 'http://127.0.0.1:' + PORT;
 const MAX_DEPTH = 24;
 const MAX_JSON_BODY = 2 * 1024 * 1024;
@@ -3735,14 +3737,18 @@ setInterval(() => {
   abortUploadJob(importJob, '上传超时（超过 10 分钟没有收到新分块）').catch(() => {});
 }, 60000).unref();
 
-if (!NO_IDLE) {
+// A hosted desktop window owns the server process. The WebView may sleep or
+// lose its EventSource connection during a long idle period; shutting the
+// server down then leaves the window showing "check HolyPlayer is running".
+// Only the browser/CLI mode uses the idle timeout.
+if (!NO_IDLE && !HOST_PIPE) {
   setInterval(() => {
     if (sseClients.size > 0 || activeRequests > 0) return;
     if (mergeJob && mergeJob.status === 'running') return;
     if (importJob && importJob.status === 'running') return;
-    if (nowMs() - lastActivity > 15 * 60 * 1000) {
+    if (nowMs() - lastActivity > IDLE_TIMEOUT_MS) {
       console.log('Idle timeout, shutting down.');
       shutdown(0);
     }
-  }, 60000).unref();
+  }, IDLE_CHECK_MS).unref();
 }
