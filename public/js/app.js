@@ -173,6 +173,9 @@ let hoverStageWatchTimer = 0;
 let tagDockWatchTimer = 0;
 let suppressHoverPreview = false;
 let hoverSuppressArmed = false;
+let hoverStageItem = null;
+let similarRequestToken = 0;
+let similarDrawerHome = null;
 let cardDetail = null;
 let cardDetailEntry = null;
 
@@ -184,12 +187,14 @@ const player = new Player({
   onOpenExternal: (item) => openExternal(item),
   onClose: () => {
     if (tagPopoverContext === 'player') closeTagPopover(0);
+    closeSimilarDrawer();
     updateStatus();
   },
   onPanel: () => {
     if (tagPopoverContext === 'player') closeTagPopover(0);
   },
   onItem: (item) => {
+    if (els.similarDrawer && !els.similarDrawer.hidden) closeSimilarDrawer();
     if (!item || !tagPopover || tagPopover.hidden || tagPopoverContext !== 'player') return;
     tagPopoverEntry = { items: [item] };
     renderTagDock(tagPopoverEntry, tagDockExpanded);
@@ -202,6 +207,10 @@ const player = new Player({
   onStat: (item, event) => recordStat(item, event),
   onOpenEdge: () => openInEdge(),
   onTagToggle: (item, tag, value) => toggleTagForItems([item], tag, value),
+  onQuickTag: async (item, name) => {
+    await quickAddTag(name, { items: [item] });
+    if (player.isOpen && player.item && player.item.id === item.id) player.renderTags();
+  },
   onTags: () => player.renderTags(),
   onManageTags: () => { player.closePanels(); openTagsDialog(); },
   onSimilar: (item) => findSimilar(item)
@@ -271,7 +280,8 @@ function cacheEls() {
     'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
     'aiTagWeight', 'aiTagWeightValue', 'aiTagWeightHint', 'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
     'aiMapDialog', 'aiMapCanvas', 'aiMapMeta', 'aiClusterList', 'aiMapRandomBtn', 'aiMapHint',
-    'playerSimilarBtn', 'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
+    'playerSimilarBtn', 'similarDrawer', 'similarMeta', 'similarList', 'similarEmpty', 'similarCloseBtn',
+    'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
 }
 
@@ -362,6 +372,8 @@ function bindUi() {
   els.privacyBtn.addEventListener('click', () => setSetting('privacyMode', !state.settings.privacyMode));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
   els.aiBtn.addEventListener('click', () => openAiDialog());
+  if (els.similarCloseBtn) els.similarCloseBtn.addEventListener('click', () => closeSimilarDrawer());
+  document.addEventListener('fullscreenchange', placeSimilarDrawer);
   els.aiEnableBtn.addEventListener('click', () => toggleAiEnabled(true));
   els.aiInstallBtn.addEventListener('click', () => installAi());
   els.aiIndexBtn.addEventListener('click', () => startAiIndex(false));
@@ -714,6 +726,11 @@ function bindUi() {
 }
 
 function handleGlobalKey(event) {
+  if (event.key === 'Escape' && els.similarDrawer && !els.similarDrawer.hidden) {
+    event.preventDefault();
+    closeSimilarDrawer();
+    return;
+  }
   if (event.key === 'Escape' && tagPopover && !tagPopover.hidden && (tagPopoverContext === 'stage' || tagPopoverContext === 'player')) {
     event.preventDefault();
     closeTagPopover(0);
@@ -3232,27 +3249,115 @@ async function runAiSearch() {
   }
 }
 
+function placeSimilarDrawer() {
+  const drawer = els.similarDrawer;
+  if (!drawer) return;
+  const fullscreen = document.fullscreenElement;
+  if (fullscreen && fullscreen.id === 'player') {
+    if (!similarDrawerHome) similarDrawerHome = { parent: drawer.parentNode, next: drawer.nextSibling };
+    if (drawer.parentNode !== fullscreen) fullscreen.append(drawer);
+    return;
+  }
+  if (!similarDrawerHome) return;
+  const home = similarDrawerHome;
+  similarDrawerHome = null;
+  if (home.next && home.next.parentNode === home.parent) home.parent.insertBefore(drawer, home.next);
+  else home.parent.append(drawer);
+}
+
+function openSimilarDrawer(sourceItem) {
+  if (!els.similarDrawer) return;
+  closeTagPopover(0);
+  stopAllHoverPreviews();
+  placeSimilarDrawer();
+  els.similarDrawer.hidden = false;
+  els.similarDrawer.classList.remove('open');
+  void els.similarDrawer.offsetWidth;
+  els.similarDrawer.classList.add('open');
+  document.body.classList.add('similar-open');
+  els.similarList.replaceChildren();
+  els.similarEmpty.hidden = true;
+  els.similarMeta.textContent = '与「' + baseName(sourceItem.path) + '」相似 · 正在查找…';
+}
+
+function closeSimilarDrawer() {
+  if (!els.similarDrawer || els.similarDrawer.hidden) return;
+  similarRequestToken += 1;
+  els.similarDrawer.classList.remove('open');
+  els.similarDrawer.hidden = true;
+  document.body.classList.remove('similar-open');
+  els.similarList.replaceChildren();
+  els.similarMeta.textContent = '';
+  els.similarEmpty.hidden = true;
+  placeSimilarDrawer();
+}
+
 async function findSimilar(item) {
   if (!item) return;
-  warmAiText();
   if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
   if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
-  openAiDialog();
-  els.aiSearchInput.value = baseName(item.path).replace(/\.[^.]+$/, '');
-  els.aiSearchResults.replaceChildren(el('p', 'hint', '正在查找相似画面…'));
+  const token = ++similarRequestToken;
+  openSimilarDrawer(item);
   try {
     const data = await api('/api/ai/similar', { body: { id: item.id, limit: 60 } });
-    state.aiSearchItems = (data.items || []).filter(aiRowVisible);
-    renderAiResults(els.aiSearchResults, state.aiSearchItems, {
-      source: '相似画面 · ' + baseName(item.path),
-      title: '与「' + baseName(item.path) + '」相似'
-    });
-    els.aiSearchResults.scrollIntoView({ block: 'nearest' });
+    if (token !== similarRequestToken || !els.similarDrawer || els.similarDrawer.hidden) return;
+    const rows = (data.items || []).filter(aiRowVisible);
+    renderSimilarResults(item, rows);
   } catch (err) {
+    if (token !== similarRequestToken || !els.similarDrawer || els.similarDrawer.hidden) return;
     const message = err.message || '无法查找相似画面';
-    els.aiSearchResults.replaceChildren(el('p', 'hint', message));
+    els.similarMeta.textContent = '与「' + baseName(item.path) + '」相似';
+    els.similarList.replaceChildren();
+    els.similarEmpty.hidden = false;
+    els.similarEmpty.textContent = message;
     toast(message, { type: 'error' });
   }
+}
+
+function renderSimilarResults(sourceItem, rows) {
+  if (!els.similarList || !els.similarDrawer || els.similarDrawer.hidden) return;
+  const entries = (rows || [])
+    .map((row) => ({ row, item: state.itemMap.get(row.id) }))
+    .filter((entry) => entry.item);
+  els.similarList.replaceChildren();
+  els.similarMeta.textContent = '与「' + baseName(sourceItem.path) + '」相似 · ' + entries.length + ' 项';
+  if (!entries.length) {
+    els.similarEmpty.hidden = false;
+    els.similarEmpty.textContent = '没有找到相似画面。先给媒体建立语义索引，或换一个已索引的媒体。';
+    return;
+  }
+  els.similarEmpty.hidden = true;
+  const playlist = entries.map((entry) => entry.item);
+  entries.forEach(({ row, item }, index) => {
+    const card = el('button', 'similar-card');
+    card.type = 'button';
+    card.title = item.path;
+    const thumb = el('span', 'similar-thumb');
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    thumb.append(img);
+    thumb.append(el('span', 'similar-kind', item.kind === 'video' ? '视频' : '图片'));
+    card.append(thumb);
+    card.append(el('strong', 'similar-name', item.name));
+    const bits = [];
+    if (item.kind === 'video' && item.duration) bits.push(formatDuration(item.duration));
+    else if (item.width && item.height) bits.push(item.width + '×' + item.height);
+    if (row && typeof row.score === 'number') bits.push(row.score.toFixed(2));
+    card.append(el('span', 'similar-sub', bits.join(' · ')));
+    const score = el('span', 'similar-score', row && typeof row.score === 'number' ? row.score.toFixed(2) : '');
+    card.append(score);
+    card.addEventListener('click', () => {
+      closeSimilarDrawer();
+      player.open(playlist, index, { source: '相似画面 · ' + baseName(sourceItem.path) });
+    });
+    getThumb(item).then((url) => {
+      if (url && card.isConnected) img.src = url;
+      else if (item.kind === 'image') img.src = mediaUrl(item);
+    }).catch(() => { if (item.kind === 'image') img.src = mediaUrl(item); });
+    els.similarList.append(card);
+  });
 }
 
 function openAiTagDialog(tagId) {
@@ -3872,6 +3977,15 @@ function hydrateCard(card) {
   });
 }
 
+function syncHoverStageMarks() {
+  if (!hoverStage || hoverStage.hidden || !hoverStageItem) return;
+  const button = hoverStage.querySelector('.hover-stage-like');
+  if (!button) return;
+  const liked = !!state.likes[hoverStageItem.id];
+  button.classList.toggle('liked', liked);
+  button.title = liked ? '取消喜欢' : '喜欢';
+}
+
 function ensureHoverStage() {
   if (hoverStage) return hoverStage;
   hoverStage = el('div', 'hover-stage');
@@ -3888,7 +4002,7 @@ function ensureHoverStage() {
     }, 180);
   });
   hoverStage.addEventListener('click', (event) => {
-    if (event.target.closest('.hover-stage-tag-zone')) return;
+    if (event.target.closest('.hover-stage-tag-zone, .hover-stage-controls')) return;
     if (hoverStageCard && hoverStageCard._entry) openEntry(hoverStageCard._entry);
   });
   document.body.append(hoverStage);
@@ -3970,6 +4084,63 @@ function expandHoverPreview(card, entry, item = entry.cover) {
     }, { once: true });
   }
   stage.append(media);
+  hoverStageItem = item;
+
+  const controls = el('div', 'hover-stage-controls' + (media.tagName === 'VIDEO' ? '' : ' is-image'));
+  if (media.tagName === 'VIDEO') {
+    const progressRow = el('div', 'hover-stage-progress');
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.className = 'hover-stage-range';
+    range.min = '0';
+    range.max = '1000';
+    range.step = '1';
+    range.value = '0';
+    range.title = '拖动预览进度';
+    const time = el('span', 'hover-stage-time', '0:00 / 0:00');
+    const update = () => {
+      const duration = Number(media.duration);
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      const ratio = clamp(media.currentTime / duration, 0, 1);
+      range.value = String(Math.round(ratio * 1000));
+      time.textContent = (formatDuration(media.currentTime) || '0:00') + ' / ' + (formatDuration(duration) || '0:00');
+    };
+    media.addEventListener('loadedmetadata', update);
+    media.addEventListener('timeupdate', update);
+    range.addEventListener('input', () => {
+      const duration = Number(media.duration);
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      media.currentTime = (Number(range.value) / 1000) * duration;
+      update();
+    });
+    for (const type of ['click', 'pointerdown', 'pointerup']) {
+      range.addEventListener(type, (event) => event.stopPropagation());
+    }
+    progressRow.append(range, time);
+    controls.append(progressRow);
+  }
+  const actions = el('div', 'hover-stage-actions');
+  const likeBtn = el('button', 'hover-stage-action hover-stage-like' + (state.likes[item.id] ? ' liked' : ''));
+  likeBtn.type = 'button';
+  likeBtn.title = state.likes[item.id] ? '取消喜欢' : '喜欢';
+  likeBtn.append(icon('heart'), document.createTextNode('喜欢'));
+  likeBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleLike(item);
+    syncHoverStageMarks();
+  });
+  const similarBtn = el('button', 'hover-stage-action');
+  similarBtn.type = 'button';
+  similarBtn.title = '查找相似画面';
+  similarBtn.append(icon('sparkles'), document.createTextNode('相似'));
+  similarBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    findSimilar(item);
+  });
+  actions.append(likeBtn, similarBtn);
+  controls.append(actions);
+  stage.append(controls);
+
   for (const side of ['left', 'right']) {
     const zone = el('div', 'hover-stage-tag-zone is-' + side);
     zone.dataset.side = side;
@@ -4042,6 +4213,7 @@ function resetHoverStage() {
   clearHoverStageWatch();
   const card = hoverStageCard;
   hoverStageCard = null;
+  hoverStageItem = null;
   if (card) {
     clearTimeout(card._hoverTimer);
     card._hoverTimer = 0;
@@ -4075,6 +4247,7 @@ function collapseHoverPreview(card) {
   const stage = hoverStage;
   if (tagPopoverContext === 'stage' && tagPopoverCard && stage.contains(tagPopoverCard)) closeTagPopover(0);
   hoverStageCard = null;
+  hoverStageItem = null;
   clearHoverStageWatch();
   card.classList.remove('preview-zoomed');
   const media = stage.firstElementChild;
@@ -4482,6 +4655,7 @@ async function toggleLike(item) {
   else state.likes[item.id] = { at: Date.now(), path: item.path };
   player.likes = state.likes;
   player.refreshFlags();
+  syncHoverStageMarks();
   updateCardMarks();
   updateStatus();
   if (state.type === 'favorite') renderAll({ resetScroll: false, patch: true });
@@ -4493,6 +4667,7 @@ async function toggleLike(item) {
     else delete state.likes[item.id];
     player.likes = state.likes;
     player.refreshFlags();
+    syncHoverStageMarks();
     updateCardMarks();
     updateStatus();
     toast(err.message || '操作失败', { type: 'error' });

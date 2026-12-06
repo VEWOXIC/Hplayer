@@ -210,7 +210,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.17.0</span>
+        <span id="versionLabel" class="version">v0.18.0</span>
       </div>
     </footer>
   </div>
@@ -657,6 +657,7 @@
         </div>
         <div class="player-title-wrap"><span id="playerTitle" class="player-title"></span></div>
         <div class="player-control-right">
+          <button id="playerSimilarBtn" class="player-icon-btn" title="找相似画面 (S)"><svg class="icon"><use href="#i-sparkles"></use></svg></button>
           <button id="playerLikeBtn" class="player-icon-btn like-btn" title="喜欢 (L)"><svg class="icon"><use href="#i-heart"></use></svg></button>
           <button id="playerBlockBtn" class="player-icon-btn block-btn" title="屏蔽 (X)"><svg class="icon"><use href="#i-eye-off"></use></svg></button>
           <div class="volume-wrap">
@@ -693,14 +694,17 @@
       <div class="panel-actions">
         <button id="playerRevealBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-folder"></use></svg>在资源管理器中显示</button>
         <button id="playerOpenBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>用默认程序打开</button>
-        <button id="playerSimilarBtn" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-sparkles"></use></svg>找相似画面</button>
       </div>
     </aside>
 
     <aside id="playerTags" class="player-panel tag-panel" hidden>
       <div class="panel-head"><h3>标签</h3><button class="icon-btn panel-close" data-close-panel="tags"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+      <form id="playerTagQuickForm" class="player-tag-quick">
+        <input id="playerTagQuickInput" class="input" type="text" maxlength="24" placeholder="输入标签，回车快速添加" spellcheck="false" autocomplete="off">
+        <button type="submit" class="btn btn-primary btn-sm">添加</button>
+      </form>
       <div id="playerTagList" class="tag-chip-list"></div>
-      <p id="playerTagEmpty" class="hint" hidden>还没有标签，点击下面的按钮创建。</p>
+      <p id="playerTagEmpty" class="hint" hidden>还没有标签，输入名称即可创建。</p>
       <div class="panel-foot"><button id="playerTagManageBtn" type="button" class="btn btn-ghost btn-sm">管理标签</button></div>
     </aside>
 
@@ -752,6 +756,19 @@
       </div>
     </aside>
   </section>
+
+  <aside id="similarDrawer" class="similar-drawer" hidden aria-label="相似画面">
+    <header class="similar-head">
+      <div>
+        <p class="eyebrow">SIMILAR</p>
+        <h2>相似画面</h2>
+        <p id="similarMeta" class="similar-meta"></p>
+      </div>
+      <button id="similarCloseBtn" class="icon-btn similar-close" type="button" title="关闭 (Esc)" aria-label="关闭相似画面"><svg class="icon"><use href="#i-close"></use></svg></button>
+    </header>
+    <div id="similarList" class="similar-grid"></div>
+    <p id="similarEmpty" class="hint" hidden></p>
+  </aside>
 
   <button id="leftDockBtn" class="dock-handle dock-left" type="button" title="打开媒体源侧边栏 (O)" aria-label="打开媒体源侧边栏">
     <svg class="icon"><use href="#i-panel-left"></use></svg>

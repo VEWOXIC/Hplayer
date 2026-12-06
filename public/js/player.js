@@ -37,6 +37,8 @@ export class Player {
     this.tagBtn = byId('playerTagBtn');
     this.tagList = byId('playerTagList');
     this.tagEmpty = byId('playerTagEmpty');
+    this.tagQuickForm = byId('playerTagQuickForm');
+    this.tagQuickInput = byId('playerTagQuickInput');
     this.tagManageBtn = byId('playerTagManageBtn');
     this.similarBtn = byId('playerSimilarBtn');
     this.infoBtn = byId('playerInfoBtn');
@@ -81,6 +83,7 @@ export class Player {
     byId('playerInfoBtn').addEventListener('click', () => this.togglePanel('info'));
     byId('playerRandomBtn').addEventListener('click', () => this.togglePanel('random'));
     if (this.tagBtn) this.tagBtn.addEventListener('click', () => this.togglePanel('tags'));
+    if (this.tagQuickForm) this.tagQuickForm.addEventListener('submit', (event) => this.quickAddTag(event));
     if (this.tagManageBtn) this.tagManageBtn.addEventListener('click', () => {
       if (this.callbacks.onManageTags) this.callbacks.onManageTags();
     });
@@ -624,6 +627,24 @@ export class Player {
     if (this.tagEmpty) this.tagEmpty.hidden = this.tags.length > 0;
   }
 
+  async quickAddTag(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    if (!this.tagQuickInput || !this.item) return;
+    const name = this.tagQuickInput.value.trim();
+    if (!name) { this.tagQuickInput.focus(); return; }
+    if (!this.callbacks.onQuickTag) return;
+    this.tagQuickInput.disabled = true;
+    try {
+      await this.callbacks.onQuickTag(this.item, name);
+      this.tagQuickInput.value = '';
+      if (this.tagQuickInput) this.tagQuickInput.focus({ preventScroll: true });
+    } catch (err) {
+      toast(err.message || '无法添加标签', { type: 'error' });
+    } finally {
+      if (this.tagQuickInput) this.tagQuickInput.disabled = false;
+    }
+  }
+
   togglePanel(name, force) {
     if (!name) return;
     const panels = { info: this.infoPanel, random: this.randomPanel, tags: this.tagPanel };
@@ -708,7 +729,8 @@ export class Player {
     if (key === 'PageUp' || key === 'p' || key === 'P') { event.preventDefault(); this.prev(); return true; }
     if (key === 'ArrowUp' || key === ']' || key === '+' || key === '=') { event.preventDefault(); this.adjustImageDuration(1); return true; }
     if (key === 'ArrowDown' || key === '[' || key === '-' || key === '_') { event.preventDefault(); this.adjustImageDuration(-1); return true; }
-    if (key === '?') { toast('← → 快退/快进 5 秒 · Shift 15 秒 · PageUp/PageDown 上下一个 · +/- 图片停留 · T 标签', { duration: 4200 }); return true; }
+    if (key === '?') { toast('← → 快退/快进 5 秒 · Shift 15 秒 · PageUp/PageDown 上下一个 · +/- 图片停留 · T 标签 · S 找相似', { duration: 4200 }); return true; }
+    if (key === 's' || key === 'S') { if (this.item && this.callbacks.onSimilar) this.callbacks.onSimilar(this.item); return true; }
     if (key === 'l' || key === 'L') { this.toggleLike(); return true; }
     if (key === 'x' || key === 'X') { this.toggleBlock(); return true; }
     if (key === 'm' || key === 'M') { this.toggleMute(); return true; }
