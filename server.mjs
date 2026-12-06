@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.16.4';
+const VERSION = '0.17.0';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -554,6 +554,71 @@ function seriesLabel(prefix, date, first) {
   if (name.length > 18) name = name.slice(0, 18);
   const pretty = /^[a-z0-9 _.-]+$/i.test(name) ? name.toUpperCase() : name;
   return pretty + ' · ' + date;
+}
+
+// Detect likely sets among files the user picked locally, before anything is
+// copied. The user confirms or edits these suggestions in the import dialog.
+function detectLocalImportGroups(files) {
+  const buckets = new Map();
+  for (const file of files) {
+    if (!file || !file.path || !file.name) continue;
+    const info = seriesInfo({
+      name: file.name,
+      path: file.path,
+      mtimeMs: file.mtimeMs,
+      width: null,
+      height: null
+    });
+    const key = String(file.dir || path.dirname(file.path)).toLowerCase() + '\u0000' + info.keyPrefix + '\u0000' + info.date;
+    if (!buckets.has(key)) {
+      buckets.set(key, { prefix: info.prefix, date: info.date, dir: file.dir || path.dirname(file.path), items: [] });
+    }
+    buckets.get(key).items.push({ file, info });
+  }
+
+  const groups = [];
+  for (const bucket of buckets.values()) {
+    const list = bucket.items.slice().sort((a, b) => a.info.time - b.info.time || a.file.name.localeCompare(b.file.name));
+    let cluster = [];
+    const prefixLength = bucket.prefix.length;
+    const gapLimit = prefixLength >= 3 ? 30 * 60000 : prefixLength === 2 ? 15 * 60000 : 5 * 60000;
+
+    const flush = () => {
+      if (cluster.length < 2) {
+        cluster = [];
+        return;
+      }
+      const first = cluster[0];
+      const members = cluster.map((entry) => entry.file);
+      const times = cluster.map((entry) => Number(entry.file.mtimeMs) || entry.info.time || 0).filter(Boolean);
+      const spanMs = times.length ? Math.max(...times) - Math.min(...times) : 0;
+      const bits = ['同一文件夹', '文件名相近'];
+      if (times.length > 1 && spanMs <= 30 * 60000) bits.push('修改时间接近');
+      const seqs = cluster.map((entry) => entry.info.seqNum).filter((value) => value != null);
+      if (seqs.length === cluster.length && Math.max(...seqs) - Math.min(...seqs) <= 30) bits.push('编号连续');
+      groups.push({
+        label: seriesLabel(bucket.prefix, bucket.date, first.file),
+        reason: bits.join(' · '),
+        paths: members.map((file) => file.path)
+      });
+      cluster = [];
+    };
+
+    for (const entry of list) {
+      if (cluster.length) {
+        const previous = cluster[cluster.length - 1];
+        const gap = Math.abs(entry.info.time - previous.info.time);
+        const seqA = entry.info.seqNum;
+        const seqB = previous.info.seqNum;
+        const sequenceBreak = seqA != null && seqB != null && Math.abs(seqA - seqB) > 30;
+        if (gap > gapLimit || sequenceBreak) flush();
+      }
+      cluster.push(entry);
+    }
+    flush();
+  }
+
+  return groups.sort((a, b) => a.label.localeCompare(b.label)).slice(0, 50);
 }
 
 function makeAutoStack(cluster, key, dir, prefix, date) {
@@ -1421,6 +1486,42 @@ async function pickFolder() {
   });
 }
 
+async function pickMediaFiles() {
+  if (process.platform !== 'win32') {
+    throw new Error('当前系统不支持原生文件选择，请手动输入文件路径');
+  }
+  const lines = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
+    '$dialog.Title = "选择要入库的媒体文件"',
+    '$dialog.Multiselect = $true',
+    '$dialog.Filter = "媒体文件|*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.webp;*.avif;*.bmp;*.svg;*.mp4;*.m4v;*.webm;*.mov;*.ogv;*.ogg;*.mkv;*.avi;*.wmv;*.flv;*.ts;*.m2ts|所有文件|*.*"',
+    '$result = $dialog.ShowDialog()',
+    'if ($result -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileNames | ForEach-Object { Write-Output $_ } }'
+  ];
+  const script = lines.join('\n');
+  return await new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(stderr.trim() || '文件选择失败'));
+        return;
+      }
+      resolve(stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+    });
+  });
+}
+
 function aiIndexItems() {
   if (!currentLibrary) return [];
   const settings = state.settings.ai || {};
@@ -2256,6 +2357,7 @@ function importJobPublic(job) {
   if (!job) return null;
   return {
     id: job.id,
+    mode: job.mode || 'link',
     status: job.status,
     phase: job.phase,
     sourceId: job.sourceId,
@@ -2269,6 +2371,8 @@ function importJobPublic(job) {
     bytesTotal: job.bytesTotal,
     imported: job.imported,
     failed: job.failed,
+    grouped: job.grouped || 0,
+    failedNames: Array.isArray(job.failedNames) ? job.failedNames.slice(0, 20) : [],
     error: job.error,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
@@ -2551,6 +2655,222 @@ async function abortUploadJob(job, reason) {
   broadcast({ type: 'import-cancelled', job: importJobPublic(job) });
 }
 
+function localImportTimestamp(now) {
+  const date = new Date(now);
+  return dateKeyFromTime(now) + ' ' + pad2(date.getHours()) + pad2(date.getMinutes()) + pad2(date.getSeconds());
+}
+
+async function collectLocalImportFiles(paths) {
+  const raw = Array.isArray(paths) ? paths : [];
+  if (!raw.length) throw new Error('请先选择要入库的文件');
+  if (raw.length > MAX_UPLOAD_FILES) throw new Error('一次最多入库 ' + MAX_UPLOAD_FILES + ' 个文件');
+  const files = [];
+  const seen = new Set();
+  const unsupported = [];
+  for (const value of raw) {
+    const abs = path.resolve(String(value || '').trim());
+    if (!abs) continue;
+    const key = abs.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let stat;
+    try {
+      stat = await fsp.stat(abs);
+    } catch (err) {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    if (!isMediaName(abs)) {
+      unsupported.push(path.basename(abs));
+      continue;
+    }
+    const ext = path.extname(abs).toLowerCase();
+    files.push({
+      path: abs,
+      name: path.basename(abs),
+      dir: path.dirname(abs),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      kind: IMAGE_EXT.has(ext) ? 'image' : 'video'
+    });
+  }
+  if (unsupported.length) {
+    throw new Error('只支持图片和视频：' + unsupported.slice(0, 3).join('、') + (unsupported.length > 3 ? ' 等 ' + unsupported.length + ' 个' : ''));
+  }
+  if (!files.length) throw new Error('没有找到可入库的图片或视频');
+  return files;
+}
+
+function normalizeLocalImportGroups(input, files) {
+  const byPath = new Map(files.map((file) => [file.path.toLowerCase(), file.path]));
+  const used = new Set();
+  const groups = [];
+  for (const group of Array.isArray(input) ? input : []) {
+    if (!group || !Array.isArray(group.paths)) continue;
+    const paths = [];
+    for (const value of group.paths) {
+      const resolved = path.resolve(String(value || '').trim());
+      const actual = byPath.get(resolved.toLowerCase()) || byPath.get(String(value || '').toLowerCase());
+      if (!actual || used.has(actual)) continue;
+      used.add(actual);
+      paths.push(actual);
+    }
+    if (paths.length < 2) continue;
+    const label = String(group.label || '').trim().slice(0, 80) || '本地分组';
+    groups.push({ label, paths });
+  }
+  return groups;
+}
+
+async function startLocalImportJob(body) {
+  if (importJob && importJob.status === 'running') throw new Error('已有导入任务正在进行，请稍候');
+  const source = sourceById(body.sourceId) || state.sources.find((candidate) => candidate.enabled);
+  if (!source || !source.enabled) throw new Error('请先在 HolyPlayer 里启用一个媒体源');
+  const files = await collectLocalImportFiles(body.paths);
+  const acceptedGroups = normalizeLocalImportGroups(body.groups, files);
+  const now = nowMs();
+  const title = '本地导入 ' + localImportTimestamp(now) + ' ' + crypto.randomBytes(2).toString('hex');
+  const destDir = importGroupDir(path.join(source.path, IMPORT_ROOT_NAME), title);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  const job = {
+    id: 'li_' + crypto.randomBytes(6).toString('hex'),
+    mode: 'local',
+    status: 'running',
+    phase: 'copying',
+    sourceId: source.id,
+    stack: false,
+    groupIndex: 0,
+    groupCount: 1,
+    fileIndex: 0,
+    fileCount: files.length,
+    current: '',
+    bytesDone: 0,
+    bytesTotal: totalBytes,
+    imported: 0,
+    failed: 0,
+    grouped: 0,
+    failedNames: [],
+    error: '',
+    startedAt: now,
+    finishedAt: 0,
+    groups: [{
+      title,
+      kind: 'local',
+      pageUrl: '',
+      files: files.map((file) => ({
+        name: file.name,
+        size: file.size,
+        mtimeMs: file.mtimeMs,
+        srcPath: file.path,
+        destPath: ''
+      }))
+    }],
+    acceptedGroups,
+    destDir,
+    controller: new AbortController(),
+    cancelled: false
+  };
+  importJob = job;
+  broadcast({ type: 'import-start', job: importJobPublic(job) });
+  runLocalImportJob(job).catch((err) => {
+    if (job.status === 'running') {
+      job.status = job.cancelled ? 'cancelled' : 'error';
+      job.phase = job.status;
+      job.error = err.message || String(err);
+      job.finishedAt = nowMs();
+      if (!job.cancelled) console.error('Local import failed:', err);
+      broadcast({ type: job.cancelled ? 'import-cancelled' : 'import-error', job: importJobPublic(job) });
+    }
+  });
+  return job;
+}
+
+async function runLocalImportJob(job) {
+  try {
+    await fsp.mkdir(job.destDir, { recursive: true });
+    broadcast({ type: 'import-progress', job: importJobPublic(job) });
+    const destBySource = new Map();
+    for (let index = 0; index < job.groups[0].files.length; index += 1) {
+      if (job.cancelled) throw new Error('已取消');
+      const file = job.groups[0].files[index];
+      job.fileIndex = index;
+      job.current = file.name;
+      const name = safeFilename(file.name || 'media', 'media');
+      const dest = uniquePath(job.destDir, name);
+      try {
+        await fsp.copyFile(file.srcPath, dest);
+        await fsp.utimes(dest, new Date(), new Date(Number(file.mtimeMs) || Date.now()));
+      } catch (err) {
+        job.failed += 1;
+        job.failedNames.push(file.name);
+        broadcast({ type: 'import-progress', job: importJobPublic(job) });
+        continue;
+      }
+      file.destPath = dest;
+      destBySource.set(file.srcPath.toLowerCase(), dest);
+      job.imported += 1;
+      job.bytesDone += Number(file.size) || 0;
+      broadcast({ type: 'import-progress', job: importJobPublic(job) });
+    }
+    if (!job.imported) throw new Error('所有文件都拷贝失败');
+    if (job.cancelled) throw new Error('已取消');
+
+    job.phase = 'scanning';
+    job.current = '';
+    broadcast({ type: 'import-progress', job: importJobPublic(job) });
+    await scanAllSources({ sourceIds: [job.sourceId], force: true });
+
+    const importedIds = [];
+    for (const file of job.groups[0].files) {
+      if (!file.destPath) continue;
+      const id = mediaId(file.destPath);
+      if (itemById.has(id)) importedIds.push(id);
+    }
+    // Local imports are explicit: a file stays a loose item unless the user
+    // accepted a suggested group or built one manually in the import dialog.
+    for (const id of importedIds) state.splitItems[id] = true;
+
+    let grouped = 0;
+    for (const group of job.acceptedGroups) {
+      const ids = [];
+      for (const srcPath of group.paths) {
+        const dest = destBySource.get(srcPath.toLowerCase());
+        if (!dest) continue;
+        const id = mediaId(dest);
+        if (itemById.has(id)) ids.push(id);
+      }
+      const unique = [...new Set(ids)];
+      if (unique.length < 2) continue;
+      const groupId = 'm_' + shortHash(unique.slice().sort().join('|'));
+      if (!state.manualGroups.some((entry) => entry.id === groupId)) {
+        state.manualGroups.push({ id: groupId, itemIds: unique, label: group.label, createdAt: nowMs() });
+      }
+      grouped += 1;
+    }
+    job.grouped = grouped;
+
+    await saveState();
+    rebuildLibrary();
+    await saveCache();
+    job.library = currentLibrary;
+    job.status = 'done';
+    job.phase = 'done';
+    job.finishedAt = nowMs();
+    broadcast({ type: 'import-done', job: importJobPublic(job), library: currentLibrary, state: publicState() });
+  } catch (err) {
+    job.status = job.cancelled ? 'cancelled' : 'error';
+    job.phase = job.status;
+    job.error = job.cancelled ? '' : (err.message || String(err));
+    job.finishedAt = nowMs();
+    if (job.cancelled) {
+      await fsp.rm(job.destDir, { recursive: true, force: true }).catch(() => {});
+    } else {
+      console.error('Local import failed:', err);
+    }
+    broadcast({ type: job.cancelled ? 'import-cancelled' : 'import-error', job: importJobPublic(job) });
+  }
+}
+
 function importGroupDir(root, title) {
   const safe = safeFilename(title || '导入', '导入').replace(/[. ]+$/g, '').slice(0, 80) || '导入';
   return path.join(root, safe);
@@ -2752,6 +3072,49 @@ async function handleApi(req, res, pathname, url) {
       return sendJson(res, 200, { ok: true, resolveId, groups: sanitizeResolvedGroups(groups) });
     } catch (err) {
       return sendJson(res, 400, { error: err.message || '解析失败' });
+    }
+  }
+  if (pathname === '/api/local-import/pick' && method === 'POST') {
+    const body = await readJsonBody(req);
+    try {
+      const paths = Array.isArray(body.paths) && body.paths.length
+        ? body.paths
+        : await pickMediaFiles();
+      const primary = state.sources.find((source) => source.enabled) || state.sources[0] || null;
+      if (!paths.length) {
+        return sendJson(res, 200, {
+          ok: true,
+          cancelled: true,
+          files: [],
+          suggestedGroups: [],
+          primarySourceId: primary ? primary.id : ''
+        });
+      }
+      const files = await collectLocalImportFiles(paths);
+      return sendJson(res, 200, {
+        ok: true,
+        files: files.map((file) => ({
+          path: file.path,
+          name: file.name,
+          dir: file.dir,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          kind: file.kind
+        })),
+        suggestedGroups: detectLocalImportGroups(files),
+        primarySourceId: primary ? primary.id : ''
+      });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || '选择文件失败' });
+    }
+  }
+  if (pathname === '/api/local-import/start' && method === 'POST') {
+    const body = await readJsonBody(req);
+    try {
+      const job = await startLocalImportJob(body);
+      return sendJson(res, 200, { ok: true, job: importJobPublic(job) });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || '无法开始本地导入' });
     }
   }
   if (pathname === '/api/import/start' && method === 'POST') {

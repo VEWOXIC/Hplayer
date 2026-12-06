@@ -92,6 +92,11 @@ const state = {
   importTimer: 0,
   importPollBusy: false,
   importNotified: false,
+  localImportMode: 'link',
+  localImportFiles: [],
+  localImportGroups: [],
+  localImportSelected: new Set(),
+  localImportBusy: false,
   metaQueue: new Map(),
   metaTimer: 0,
   aiStatus: null,
@@ -242,8 +247,11 @@ function cacheEls() {
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
     'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress', 'sourcesImportBtn',
     'leftDockBtn', 'rightDockBtn',
-    'importBtn', 'importDialog', 'importUrlInput', 'importSourceSelect', 'importStack', 'importResolveBtn',
+    'importBtn', 'importDialog', 'importDialogTitle', 'importUrlInput', 'importSourceSelect', 'importStack', 'importResolveBtn',
     'importPreview', 'importProgress', 'importBarFill', 'importProgressText', 'importCancelBtn', 'importStartBtn',
+    'importLinkPane', 'importLocalPane', 'sourcesLocalBtn', 'localPickBtn', 'localPickSummary', 'localSourceSelect',
+    'localNotice', 'localGroups', 'localFilesToolbar', 'localSelectAll', 'localGroupBtn', 'localUngroupBtn',
+    'localFileList', 'localFootHint', 'localClearBtn', 'localStartBtn',
     'settingsDialog',
     'settingImageDuration', 'settingHoverDelay', 'settingVolume', 'settingAutoplay',
     'randomType', 'randomDuration', 'randomRecency', 'randomAffinity', 'randomStrength', 'randomStrengthValue',
@@ -302,6 +310,43 @@ function bindUi() {
   els.importResolveBtn.addEventListener('click', () => resolveImport());
   els.importStartBtn.addEventListener('click', () => startImport());
   els.importCancelBtn.addEventListener('click', () => cancelImport());
+  for (const button of $$('[data-import-mode]')) {
+    button.addEventListener('click', () => setImportMode(button.getAttribute('data-import-mode')));
+  }
+  els.localPickBtn.addEventListener('click', () => pickLocalFiles());
+  els.localStartBtn.addEventListener('click', () => startLocalImport());
+  els.localClearBtn.addEventListener('click', () => clearLocalImport());
+  els.localSelectAll.addEventListener('change', () => toggleLocalSelectAll(els.localSelectAll.checked));
+  els.localGroupBtn.addEventListener('click', () => groupSelectedLocalFiles());
+  els.localUngroupBtn.addEventListener('click', () => ungroupSelectedLocalFiles());
+  els.localSourceSelect.addEventListener('change', () => {
+    if (els.localSourceSelect.value) localStorage.setItem('hplayer.import-source', els.localSourceSelect.value);
+    renderLocalImportFiles();
+  });
+  els.localFileList.addEventListener('change', (event) => {
+    const input = event.target.closest('[data-local-path]');
+    if (!input) return;
+    const path = input.getAttribute('data-local-path');
+    if (input.checked) state.localImportSelected.add(path);
+    else state.localImportSelected.delete(path);
+    syncLocalSelectionUi();
+  });
+  els.localGroups.addEventListener('click', (event) => {
+    const toggle = event.target.closest('[data-local-group-toggle]');
+    if (toggle) {
+      const group = state.localImportGroups.find((entry) => entry.id === toggle.getAttribute('data-local-group-toggle'));
+      if (group) {
+        group.enabled = !group.enabled;
+        renderLocalImportFiles();
+      }
+      return;
+    }
+    const remove = event.target.closest('[data-local-group-remove]');
+    if (!remove) return;
+    const id = remove.getAttribute('data-local-group-remove');
+    state.localImportGroups = state.localImportGroups.filter((entry) => entry.id !== id);
+    renderLocalImportFiles();
+  });
   els.importDialog.addEventListener('click', (event) => {
     if (event.target === els.importDialog) els.importDialog.close();
   });
@@ -362,7 +407,8 @@ function bindUi() {
     if (els.aiDialog.open) { els.aiDialog.close(); return; }
     openTagsDialog();
   });
-  els.sourcesImportBtn.addEventListener('click', () => openImportDialog());
+  els.sourcesImportBtn.addEventListener('click', () => openImportDialog('link'));
+  els.sourcesLocalBtn.addEventListener('click', () => openImportDialog('local'));
   for (const button of $$('[data-left-tab]')) {
     button.addEventListener('click', () => openLeftSidebarTab(button.getAttribute('data-left-tab')));
   }
@@ -5377,32 +5423,36 @@ async function rescanSources() {
 }
 
 function renderImportSources() {
-  if (!els.importSourceSelect) return;
   const sources = (state.sources || []).filter((source) => source.enabled);
-  const previous = els.importSourceSelect.value || localStorage.getItem('hplayer.import-source') || '';
-  els.importSourceSelect.replaceChildren();
-  if (!sources.length) {
-    const option = el('option', '', '没有启用的媒体源');
-    option.value = '';
-    els.importSourceSelect.append(option);
-    els.importSourceSelect.disabled = true;
-    return;
+  const targets = [els.importSourceSelect, els.localSourceSelect].filter(Boolean);
+  for (const select of targets) {
+    const previous = select.value || localStorage.getItem('hplayer.import-source') || '';
+    select.replaceChildren();
+    if (!sources.length) {
+      const option = el('option', '', '没有启用的媒体源');
+      option.value = '';
+      select.append(option);
+      select.disabled = true;
+      continue;
+    }
+    select.disabled = false;
+    for (const source of sources) {
+      const option = el('option', '', (source.name || baseName(source.path)) + ' · ' + source.path);
+      option.value = source.id;
+      select.append(option);
+    }
+    const match = sources.find((source) => source.id === previous) || sources[0];
+    select.value = match.id;
   }
-  els.importSourceSelect.disabled = false;
-  for (const source of sources) {
-    const option = el('option', '', (source.name || baseName(source.path)) + ' · ' + source.path);
-    option.value = source.id;
-    els.importSourceSelect.append(option);
-  }
-  const match = sources.find((source) => source.id === previous) || sources[0];
-  els.importSourceSelect.value = match.id;
 }
 
-function openImportDialog() {
+function openImportDialog(mode) {
   syncLeftSidebarTabs('import');
   openSideDialog(els.importDialog);
+  setImportMode(mode || state.localImportMode || 'link');
   renderImportSources();
-  els.importUrlInput.focus();
+  renderLocalImportFiles();
+  if (state.localImportMode === 'link') els.importUrlInput.focus();
   api('/api/sources').then((data) => {
     if (!data) return;
     state.sources = Array.isArray(data.sources) ? data.sources : state.sources;
@@ -5412,6 +5462,252 @@ function openImportDialog() {
     els.importProgress.hidden = false;
     updateImportProgress(state.importJob);
     pollImport();
+  }
+}
+
+function setImportMode(mode) {
+  state.localImportMode = mode === 'local' ? 'local' : 'link';
+  for (const button of $$('[data-import-mode]')) {
+    button.classList.toggle('active', button.getAttribute('data-import-mode') === state.localImportMode);
+  }
+  els.importLinkPane.hidden = state.localImportMode !== 'link';
+  els.importLocalPane.hidden = state.localImportMode !== 'local';
+  const activePane = state.localImportMode === 'local' ? els.importLocalPane : els.importLinkPane;
+  const activeFoot = activePane && activePane.querySelector('.modal-foot');
+  if (activePane && els.importProgress && activeFoot && els.importProgress.parentElement !== activePane) {
+    activePane.insertBefore(els.importProgress, activeFoot);
+  }
+  if (els.importDialogTitle) {
+    els.importDialogTitle.textContent = state.localImportMode === 'local' ? '从本地文件入库' : '从链接导入';
+  }
+  for (const button of $$('[data-import-mode]')) {
+    button.setAttribute('aria-selected', button.classList.contains('active') ? 'true' : 'false');
+  }
+  if (state.localImportMode === 'local') {
+    renderLocalImportFiles();
+    els.localPickBtn.focus({ preventScroll: true });
+  } else {
+    els.importUrlInput.focus({ preventScroll: true });
+  }
+}
+
+function localImportTotalBytes() {
+  return state.localImportFiles.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+}
+
+function localImportGroupFor(path) {
+  return state.localImportGroups.find((group) => group.enabled && group.paths.includes(path)) || null;
+}
+
+function localImportJobRunning() {
+  return !!(state.importJob && state.importJob.status === 'running');
+}
+
+function syncLocalSelectionUi() {
+  if (!els.localFileList) return;
+  const count = state.localImportSelected.size;
+  if (els.localSelectAll) {
+    const total = state.localImportFiles.length;
+    els.localSelectAll.checked = total > 0 && count === total;
+    els.localSelectAll.indeterminate = count > 0 && count < total;
+    els.localSelectAll.disabled = !total || state.localImportBusy;
+  }
+  const busy = state.localImportBusy || localImportJobRunning();
+  if (els.localGroupBtn) els.localGroupBtn.disabled = busy || count < 2;
+  if (els.localUngroupBtn) els.localUngroupBtn.disabled = busy || count < 1;
+  for (const row of $$('.local-file-row', els.localFileList)) {
+    const input = row.querySelector('[data-local-path]');
+    if (!input) continue;
+    row.classList.toggle('is-selected', input.checked);
+  }
+  if (els.localClearBtn) els.localClearBtn.disabled = busy || !state.localImportFiles.length;
+  if (els.localStartBtn) els.localStartBtn.disabled = busy || !state.localImportFiles.length;
+  if (els.localPickBtn) els.localPickBtn.disabled = busy;
+}
+
+function renderLocalImportFiles() {
+  if (!els.localFileList) return;
+  const files = state.localImportFiles;
+  const groups = state.localImportGroups;
+  const totalBytes = localImportTotalBytes();
+  els.localPickSummary.textContent = files.length
+    ? files.length + ' 个文件 · ' + formatBytes(totalBytes)
+    : '还没有选择文件';
+  els.localNotice.hidden = !files.length;
+  if (files.length) {
+    els.localNotice.textContent = groups.length
+      ? '识别到 ' + groups.length + ' 组可能属于同一套的文件，已默认聚合。请确认要保留的分组；不需要的可以取消，也可以自己勾选文件重新组合。'
+      : '没有识别到明显的同组文件。可以勾选 2 个以上文件后点「合成一组」，或直接入库为独立媒体。';
+  }
+  els.localGroups.hidden = !files.length || !groups.length;
+  els.localGroups.replaceChildren();
+  for (const group of groups) {
+    const card = el('div', 'local-group' + (group.enabled ? ' is-on' : ''));
+    const line = el('label', 'local-group-line');
+    const check = el('input');
+    check.type = 'checkbox';
+    check.checked = !!group.enabled;
+    check.dataset.localGroupToggle = group.id;
+    const text = el('div', 'local-group-text');
+    text.append(el('strong', '', group.label || '未命名分组'));
+    text.append(el('span', '', (group.reason || '相似文件') + ' · ' + group.paths.length + ' 个文件'));
+    line.append(check, text);
+    const remove = el('button', 'icon-btn local-group-remove');
+    remove.type = 'button';
+    remove.title = '取消这个分组';
+    remove.dataset.localGroupRemove = group.id;
+    remove.append(icon('close'));
+    card.append(line, remove);
+    const names = el('div', 'local-group-names', group.paths.slice(0, 3).map((item) => baseName(item)).join(' · ') + (group.paths.length > 3 ? ' …' : ''));
+    card.append(names);
+    els.localGroups.append(card);
+  }
+  els.localFilesToolbar.hidden = !files.length;
+  els.localFileList.hidden = !files.length;
+  els.localFileList.replaceChildren();
+  for (const file of files) {
+    const row = el('label', 'local-file-row');
+    const check = el('input');
+    check.type = 'checkbox';
+    check.dataset.localPath = file.path;
+    check.checked = state.localImportSelected.has(file.path);
+    const main = el('div', 'local-file-main');
+    main.append(el('span', 'local-file-name', file.name));
+    const bits = [file.kind === 'video' ? '视频' : '图片', formatBytes(Number(file.size) || 0)];
+    if (file.mtimeMs) bits.push(new Date(file.mtimeMs).toLocaleDateString('zh-CN'));
+    main.append(el('span', 'local-file-meta', bits.join(' · ')));
+    row.append(check, main);
+    const group = localImportGroupFor(file.path);
+    if (group) row.append(el('span', 'local-file-badge', group.label || '已分组'));
+    row.classList.toggle('is-selected', check.checked);
+    els.localFileList.append(row);
+  }
+  const source = (state.sources || []).find((entry) => entry.id === els.localSourceSelect.value);
+  els.localFootHint.textContent = source
+    ? '将复制到：' + (source.name || baseName(source.path)) + ' / HolyPlayer 导入'
+    : '请先添加并启用一个媒体源';
+  syncLocalSelectionUi();
+}
+
+function clearLocalImport(silent) {
+  state.localImportFiles = [];
+  state.localImportGroups = [];
+  state.localImportSelected.clear();
+  state.localImportBusy = false;
+  if (els.localFileList) renderLocalImportFiles();
+  if (!silent) {
+    if (els.importProgress) els.importProgress.hidden = true;
+    if (els.localPickBtn) els.localPickBtn.disabled = false;
+  }
+}
+
+async function pickLocalFiles() {
+  if (state.localImportBusy) return;
+  state.localImportBusy = true;
+  const label = els.localPickBtn.innerHTML;
+  els.localPickBtn.textContent = '正在选择…';
+  syncLocalSelectionUi();
+  try {
+    const data = await api('/api/local-import/pick', { body: {} });
+    const files = Array.isArray(data.files) ? data.files : [];
+    if (data.cancelled) return;
+    if (!files.length) { toast('没有选择文件'); return; }
+    state.localImportFiles = files;
+    state.localImportGroups = (Array.isArray(data.suggestedGroups) ? data.suggestedGroups : []).map((group, index) => ({
+      id: 'lg_' + index + '_' + group.label,
+      label: group.label || '相似文件',
+      reason: group.reason || '',
+      paths: Array.isArray(group.paths) ? group.paths.filter((item) => files.some((file) => file.path === item)) : [],
+      enabled: true
+    })).filter((group) => group.paths.length >= 2);
+    state.localImportSelected.clear();
+    if (data.primarySourceId && Array.from(els.localSourceSelect.options).some((option) => option.value === data.primarySourceId)) {
+      els.localSourceSelect.value = data.primarySourceId;
+    }
+    renderLocalImportFiles();
+    const count = state.localImportFiles.length;
+    if (state.localImportGroups.length) {
+      toast('已选择 ' + count + ' 个文件，识别到 ' + state.localImportGroups.length + ' 个可能的分组', { duration: 3600 });
+    } else {
+      toast('已选择 ' + count + ' 个文件', { duration: 2600 });
+    }
+  } catch (err) {
+    toast(err.message || '选择文件失败', { type: 'error', duration: 5000 });
+  } finally {
+    state.localImportBusy = false;
+    els.localPickBtn.innerHTML = label;
+    syncLocalSelectionUi();
+  }
+}
+
+function toggleLocalSelectAll(checked) {
+  state.localImportSelected.clear();
+  if (checked) {
+    for (const file of state.localImportFiles) state.localImportSelected.add(file.path);
+  }
+  renderLocalImportFiles();
+}
+
+function groupSelectedLocalFiles() {
+  const paths = state.localImportFiles.map((file) => file.path).filter((path) => state.localImportSelected.has(path));
+  if (paths.length < 2) { toast('请至少勾选 2 个文件'); return; }
+  const selectedSet = new Set(paths);
+  for (const group of state.localImportGroups) {
+    group.paths = group.paths.filter((path) => !selectedSet.has(path));
+  }
+  state.localImportGroups = state.localImportGroups.filter((group) => group.paths.length >= 2);
+  state.localImportGroups.push({
+    id: 'lg_manual_' + Date.now().toString(36),
+    label: '手动组合 · ' + paths.length + ' 项',
+    reason: '手动选择',
+    paths,
+    enabled: true
+  });
+  state.localImportSelected.clear();
+  renderLocalImportFiles();
+}
+
+function ungroupSelectedLocalFiles() {
+  const selected = state.localImportSelected;
+  if (!selected.size) { toast('请先勾选要移出分组的文件'); return; }
+  for (const group of state.localImportGroups) {
+    group.paths = group.paths.filter((path) => !selected.has(path));
+  }
+  state.localImportGroups = state.localImportGroups.filter((group) => group.paths.length >= 2);
+  selected.clear();
+  renderLocalImportFiles();
+}
+
+async function startLocalImport() {
+  if (state.localImportBusy || localImportJobRunning()) { toast('已有导入任务正在进行'); return; }
+  if (!state.localImportFiles.length) { toast('请先选择文件'); return; }
+  const sourceId = els.localSourceSelect.value;
+  if (!sourceId) { toast('请先添加并启用一个媒体源', { type: 'error' }); return; }
+  localStorage.setItem('hplayer.import-source', sourceId);
+  state.localImportBusy = true;
+  els.localStartBtn.disabled = true;
+  els.localStartBtn.textContent = '正在准备…';
+  try {
+    const groups = state.localImportGroups
+      .filter((group) => group.enabled && group.paths.length >= 2)
+      .map((group) => ({ label: group.label, paths: group.paths }));
+    const data = await api('/api/local-import/start', {
+      body: {
+        sourceId,
+        paths: state.localImportFiles.map((file) => file.path),
+        groups
+      }
+    });
+    state.importJob = data.job;
+    state.importNotified = false;
+    updateImportProgress(data.job);
+    pollImport();
+  } catch (err) {
+    toast(err.message || '无法开始本地导入', { type: 'error', duration: 6000 });
+  } finally {
+    state.localImportBusy = false;
+    els.localStartBtn.textContent = '开始入库';
+    syncLocalSelectionUi();
   }
 }
 
@@ -5491,13 +5787,24 @@ function updateImportProgress(job) {
   els.importBarFill.style.width = percent + '%';
   let text = '';
   if (status === 'done') {
-    text = '导入完成：' + job.imported + ' 个文件' + (job.stack ? '，已按来源归拢分组' : '');
+    if (job.mode === 'local') {
+      const bits = ['入库完成：' + job.imported + ' 个文件'];
+      if (job.grouped) bits.push('形成 ' + job.grouped + ' 个分组');
+      if (job.failed) bits.push('失败 ' + job.failed + ' 个');
+      text = bits.join(' · ');
+    } else {
+      text = '导入完成：' + job.imported + ' 个文件' + (job.stack ? '，已按来源归拢分组' : '');
+    }
   } else if (status === 'error') {
     text = '导入失败：' + (job.error || '未知错误');
   } else if (status === 'cancelled') {
     text = '已取消导入';
   } else if (job.phase === 'scanning') {
     text = '正在扫描媒体库…';
+  } else if (job.mode === 'local' && job.phase === 'copying') {
+    text = '正在复制 ' + Math.min(job.fileIndex + 1, job.fileCount) + '/' + job.fileCount + ' 个文件' +
+      (job.current ? ' · ' + job.current : '') +
+      (job.bytesDone ? ' · ' + formatBytes(job.bytesDone) + ' / ' + formatBytes(job.bytesTotal) : '');
   } else if (job.phase === 'receiving') {
     text = '正在接收 Telegram 媒体 ' + Math.min(job.fileIndex + 1, job.fileCount) + '/' + job.fileCount + ' 个文件' +
       (job.current ? ' · ' + job.current : '') +
@@ -5521,9 +5828,20 @@ function applyImportOutcome(job, data) {
   if (data && data.library) setLibrary(data.library, { resetScroll: false });
   if (els.importDialog.open) updateImportProgress(job);
   renderImportSources();
+  if (job.status === 'done' && job.mode === 'local') {
+    if (els.localFileList) clearLocalImport(true);
+    syncLocalSelectionUi();
+  }
   if (job.status === 'done' && !state.importNotified) {
     state.importNotified = true;
-    toast('导入完成：' + job.imported + ' 个文件', { duration: 3200 });
+    if (job.mode === 'local') {
+      const bits = ['入库完成：' + job.imported + ' 个文件'];
+      if (job.grouped) bits.push('形成 ' + job.grouped + ' 个分组');
+      if (job.failed) bits.push('失败 ' + job.failed + ' 个');
+      toast(bits.join(' · '), { duration: 3800 });
+    } else {
+      toast('导入完成：' + job.imported + ' 个文件', { duration: 3200 });
+    }
   } else if (job.status === 'error' && !state.importNotified) {
     state.importNotified = true;
     toast('导入失败：' + (job.error || '未知错误'), { type: 'error', duration: 6000 });

@@ -81,7 +81,7 @@
           <svg class="icon"><use href="#i-shuffle"></use></svg>
           <span>随机播放</span>
         </button>
-        <button id="importBtn" class="icon-btn" title="从链接导入 (U)">
+        <button id="importBtn" class="icon-btn" title="导入媒体 (U)">
           <svg class="icon"><use href="#i-download"></use></svg>
         </button>
         <button id="organizeBtn" class="icon-btn" title="整理分组">
@@ -210,7 +210,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.16.4</span>
+        <span id="versionLabel" class="version">v0.17.0</span>
       </div>
     </footer>
   </div>
@@ -250,37 +250,73 @@
   <dialog id="importDialog" class="modal import-modal side-modal left-modal">
     <form method="dialog" class="modal-inner">
       <div class="modal-head">
-        <div><p class="eyebrow">IMPORT</p><h2>从链接导入</h2></div>
+        <div><p class="eyebrow">IMPORT</p><h2 id="importDialogTitle">从链接导入</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
       <div class="side-tabs" role="tablist" aria-label="媒体源侧边栏">
         <button type="button" data-left-tab="sources">媒体源</button>
-        <button type="button" class="active" data-left-tab="import">链接导入</button>
+        <button type="button" class="active" data-left-tab="import">导入</button>
       </div>
-      <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页、Telegram 公开频道（t.me/s/频道名）或帖子，或图片、视频直链。HolyPlayer 会下载到所选媒体源，同一目录、相册或同一条消息里的多个文件默认归拢为一个分组。已登录的 Telegram 私有聊天请在 web.telegram.org 用浏览器插件「收集当前媒体」。</p>
-      <textarea id="importUrlInput" class="input import-links" rows="5" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://t.me/s/telegram&#10;https://t.me/telegram/452&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
-      <div class="import-options">
-        <label class="import-field"><span>目标媒体源</span><select id="importSourceSelect" class="select"></select></label>
-        <label class="check-line"><input id="importStack" type="checkbox" checked><span>把同一来源的文件归拢为一个分组</span></label>
+      <div class="import-mode-tabs" role="tablist" aria-label="导入方式">
+        <button type="button" class="active" data-import-mode="link">链接导入</button>
+        <button type="button" data-import-mode="local">本地文件</button>
       </div>
-      <div class="import-actions">
-        <button id="importResolveBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-search"></use></svg>解析链接</button>
-        <span class="hint">下载会写入该源的「HolyPlayer 导入」子文件夹；Telegram 私有频道需用插件</span>
+      <div id="importLinkPane" class="import-pane">
+        <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页、Telegram 公开频道（t.me/s/频道名）或帖子，或图片、视频直链。HolyPlayer 会下载到所选媒体源，同一目录、相册或同一条消息里的多个文件默认归拢为一个分组。已登录的 Telegram 私有聊天请在 web.telegram.org 用浏览器插件「收集当前媒体」。</p>
+        <textarea id="importUrlInput" class="input import-links" rows="5" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://t.me/s/telegram&#10;https://t.me/telegram/452&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
+        <div class="import-options">
+          <label class="import-field"><span>目标媒体源</span><select id="importSourceSelect" class="select"></select></label>
+          <label class="check-line"><input id="importStack" type="checkbox" checked><span>把同一来源的文件归拢为一个分组</span></label>
+        </div>
+        <div class="import-actions">
+          <button id="importResolveBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-search"></use></svg>解析链接</button>
+          <span class="hint">下载会写入该源的「HolyPlayer 导入」子文件夹；Telegram 私有频道需用插件</span>
+        </div>
+        <div id="importPreview" class="import-preview" hidden></div>
+        <div class="modal-foot">
+          <span class="hint">需要下载外网资源；Gofile 可能限流，稍后重试即可</span>
+          <div class="modal-foot-actions">
+            <button id="extensionInstallBtn" type="button" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>安装浏览器插件</button>
+            <button id="importStartBtn" type="button" class="btn btn-primary" disabled>开始导入</button>
+            <button class="btn btn-ghost" value="close">关闭</button>
+          </div>
+        </div>
       </div>
-      <div id="importPreview" class="import-preview" hidden></div>
+
+      <div id="importLocalPane" class="import-pane" hidden>
+        <p class="modal-desc">从电脑里选择已经下载的图片和视频，复制到目标媒体源，不会移动原文件。选好后 HolyPlayer 会先识别可能属于同一组的文件；确认后才会压成一个 Stack，也可以自己勾选文件组合。</p>
+        <div class="local-pick-row">
+          <button id="localPickBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-folder"></use></svg>选择文件…</button>
+          <span id="localPickSummary" class="local-pick-summary">还没有选择文件</span>
+        </div>
+        <label class="import-field local-source-field"><span>目标媒体源</span><select id="localSourceSelect" class="select"></select></label>
+        <div id="localNotice" class="local-notice" hidden></div>
+        <div id="localGroups" class="local-groups" hidden></div>
+        <div id="localFilesToolbar" class="local-files-toolbar" hidden>
+          <label class="check-line"><input id="localSelectAll" type="checkbox"><span>全选</span></label>
+          <span class="hint">勾选只是选择要组合的文件；所有已选文件都会入库</span>
+          <div class="local-file-actions">
+            <button id="localGroupBtn" type="button" class="btn btn-ghost btn-sm">合成一组</button>
+            <button id="localUngroupBtn" type="button" class="btn btn-ghost btn-sm">移出分组</button>
+          </div>
+        </div>
+        <div id="localFileList" class="local-file-list" hidden></div>
+        <div class="modal-foot">
+          <span id="localFootHint" class="hint">文件会写入该源的「HolyPlayer 导入 / 本地导入」子文件夹</span>
+          <div class="modal-foot-actions">
+            <button id="localClearBtn" type="button" class="btn btn-ghost btn-sm" disabled>清空</button>
+            <button id="localStartBtn" type="button" class="btn btn-primary" disabled>开始入库</button>
+            <button class="btn btn-ghost" value="close">关闭</button>
+          </div>
+        </div>
+      </div>
+
       <div id="importProgress" class="import-progress" hidden>
         <div class="import-bar"><span id="importBarFill"></span></div>
         <p id="importProgressText"></p>
         <button id="importCancelBtn" type="button" class="btn btn-ghost btn-sm">取消导入</button>
       </div>
-      <div class="modal-foot">
-        <span class="hint">需要下载外网资源；Gofile 可能限流，稍后重试即可</span>
-        <div class="modal-foot-actions">
-          <button id="extensionInstallBtn" type="button" class="btn btn-ghost btn-sm"><svg class="icon"><use href="#i-external"></use></svg>安装浏览器插件</button>
-          <button id="importStartBtn" type="button" class="btn btn-primary" disabled>开始导入</button>
-          <button class="btn btn-ghost" value="close">关闭</button>
-        </div>
-      </div>
+
     </form>
   </dialog>
 
@@ -300,6 +336,7 @@
       <div class="source-toolbar">
         <button id="addSourceBtn" type="button" class="btn btn-primary"><svg class="icon"><use href="#i-folder"></use></svg>添加媒体源</button>
         <button id="sourcesImportBtn" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-download"></use></svg>链接导入</button>
+        <button id="sourcesLocalBtn" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-folder"></use></svg>本地文件</button>
         <button id="rescanSourcesBtn" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-refresh"></use></svg>重新扫描全部</button>
       </div>
       <section class="source-merge">
