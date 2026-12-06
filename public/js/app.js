@@ -167,6 +167,8 @@ let tagPopoverContext = 'card';
 let tagPopoverSide = 'auto';
 let tagDockExpanded = false;
 let tagDockInputActive = false;
+// Transient, per-tagging-session suggestions. Never written to state or the API.
+let tagSuggestionSession = null;
 let hoverStage = null;
 let hoverStageCard = null;
 let hoverStageHideTimer = 0;
@@ -188,14 +190,21 @@ const player = new Player({
   onReveal: (item) => revealItem(item),
   onOpenExternal: (item) => openExternal(item),
   onClose: () => {
+    clearTagSuggestionSession();
     if (tagPopoverContext === 'player') closeTagPopover(0);
     closeSimilarDrawer();
     updateStatus();
+  },
+  onTagSessionEnd: () => clearTagSuggestionSession(),
+  getTagSuggestions: (item) => {
+    const session = tagSuggestionSessionFor({ items: [item] });
+    return session ? { ids: new Set(session.counts.keys()) } : null;
   },
   onPanel: () => {
     if (tagPopoverContext === 'player') closeTagPopover(0);
   },
   onItem: (item) => {
+    clearTagSuggestionSession();
     if (els.similarDrawer && !els.similarDrawer.hidden) closeSimilarDrawer();
     if (!item || !tagPopover || tagPopover.hidden || tagPopoverContext !== 'player') return;
     tagPopoverEntry = { items: [item] };
@@ -2067,6 +2076,66 @@ function tagsOfItems(items) {
   return out;
 }
 
+function tagSessionKey(entry) {
+  const ids = ((entry && entry.items) || []).map((item) => item.id).filter(Boolean).sort();
+  return ids.join('|');
+}
+
+function clearTagSuggestionSession() {
+  tagSuggestionSession = null;
+}
+
+function entryManualTagIds(entry) {
+  const out = new Set();
+  for (const item of (entry && entry.items) || []) {
+    const map = state.itemTags[item.id] || {};
+    for (const [tagId, mode] of Object.entries(map)) {
+      if (mode === 'manual') out.add(tagId);
+    }
+  }
+  return out;
+}
+
+// Build a throw-away suggestion set from historical manual co-occurrence.
+// Only tags that were manually applied together on another media count; AI weak
+// tags are deliberately ignored so the suggestions do not reinforce noise.
+function setTagSuggestionSession(entry, tagId) {
+  tagSuggestionSession = null;
+  if (!entry || !tagId || tagId === BLOCK_TAG_ID) return;
+  const counts = new Map();
+  for (const map of Object.values(state.itemTags || {})) {
+    if (!map || map[tagId] !== 'manual') continue;
+    for (const [otherId, mode] of Object.entries(map)) {
+      if (otherId === tagId || otherId === BLOCK_TAG_ID || mode !== 'manual') continue;
+      counts.set(otherId, (counts.get(otherId) || 0) + 1);
+    }
+  }
+  const known = new Set(state.tags.map((tag) => tag.id));
+  const manualOnEntry = entryManualTagIds(entry);
+  const rows = [...counts.entries()]
+    .filter(([id, count]) => count >= 2 && known.has(id) && !manualOnEntry.has(id))
+    .sort((a, b) => b[1] - a[1] || tagNameById(a[0]).localeCompare(tagNameById(b[0]), 'zh-Hans-CN'))
+    .slice(0, 5);
+  if (!rows.length) return;
+  tagSuggestionSession = {
+    key: tagSessionKey(entry),
+    tagId,
+    sourceName: tagNameById(tagId),
+    counts: new Map(rows)
+  };
+}
+
+function tagSuggestionSessionFor(entry) {
+  if (!tagSuggestionSession) return null;
+  if (tagSuggestionSession.key !== tagSessionKey(entry)) return null;
+  return tagSuggestionSession;
+}
+
+function suggestedTagIdsFor(entry) {
+  const session = tagSuggestionSessionFor(entry);
+  return new Set(session ? session.counts.keys() : []);
+}
+
 function renderCardTags(items) {
   const found = tagsOfItems(items);
   if (!found.length) return null;
@@ -2161,6 +2230,9 @@ async function toggleTagForItems(items, tag, value) {
     toast(err.message || '无法更新标签', { type: 'error' });
     return;
   }
+  if (enabled) setTagSuggestionSession({ items }, tag.id);
+  else clearTagSuggestionSession();
+  if (player.isOpen) player.renderTags();
   const dockTarget = tagPopoverEntry || dockEntry || (dockCard && dockCard._entry);
   if (dockTarget && tagPopover && !tagPopover.hidden) {
     tagPopoverEntry = dockTarget;
@@ -2218,11 +2290,20 @@ function renderTagDock(entry, expanded = tagDockExpanded) {
   const found = tagsOfItems(entry.items);
   const assignedIds = new Set(found.map((info) => info.tag.id));
   const modeById = new Map(found.map((info) => [info.tag.id, info.manual ? 'manual' : 'weak']));
-  const rank = (mode) => (mode === 'manual' ? 0 : mode === 'weak' ? 1 : 2);
-  const assigned = state.tags.filter((tag) => assignedIds.has(tag.id))
-    .sort((a, b) => rank(modeById.get(a.id)) - rank(modeById.get(b.id)));
-  const unassigned = state.tags.filter((tag) => !assignedIds.has(tag.id));
-  const visible = expanded || !assigned.length ? assigned.concat(unassigned) : assigned;
+  const suggestion = tagSuggestionSessionFor(entry);
+  const suggested = new Set(suggestion ? suggestion.counts.keys() : []);
+  const assigned = state.tags.filter((tag) => assignedIds.has(tag.id));
+  const assignedManual = assigned.filter((tag) => modeById.get(tag.id) === 'manual');
+  const assignedWeak = assigned.filter((tag) => modeById.get(tag.id) !== 'manual');
+  const suggestCount = (tag) => (suggestion ? suggestion.counts.get(tag.id) || 0 : 0);
+  const suggestedTags = state.tags.filter((tag) => suggested.has(tag.id) && modeById.get(tag.id) !== 'manual')
+    .sort((a, b) => suggestCount(b) - suggestCount(a) || a.name.localeCompare(b.name, 'zh-Hans-CN'));
+  const otherWeak = assignedWeak.filter((tag) => !suggested.has(tag.id));
+  const rest = state.tags.filter((tag) => !assignedIds.has(tag.id) && !suggested.has(tag.id));
+  const weakBlock = suggestedTags.concat(otherWeak);
+  const visible = expanded || !assigned.length
+    ? assignedManual.concat(weakBlock, rest)
+    : assignedManual.concat(assignedWeak);
   tagPopoverList.replaceChildren();
   const items = entry.items || [];
   const blockedCount = items.filter((item) => !!state.blocks[item.id]).length;
@@ -2249,13 +2330,21 @@ function renderTagDock(entry, expanded = tagDockExpanded) {
   }
   for (const tag of visible) {
     const mode = modeById.get(tag.id) || 'none';
-    const row = el('button', 'tag-dock-row ' + mode);
+    const isSuggested = mode !== 'manual' && suggested.has(tag.id);
+    const displayMode = mode === 'manual' ? 'manual' : (mode === 'weak' || isSuggested ? 'weak' : 'none');
+    const row = el('button', 'tag-dock-row ' + displayMode + (isSuggested ? ' is-suggested' : ''));
     row.type = 'button';
     row.style.setProperty('--tag-color', tag.color);
-    const dot = el('span', 'tag-dot' + (mode === 'manual' ? '' : ' weak'));
+    const dot = el('span', 'tag-dot' + (displayMode === 'manual' ? '' : ' weak'));
     dot.style.setProperty('--tag-color', tag.color);
     row.append(dot, el('span', 'tag-dock-name', tag.name));
-    row.title = mode === 'manual' ? '点击移除这个标签' : mode === 'weak' ? '弱标签：点击确认并转为手动标签' : '点击打上标签';
+    if (isSuggested) row.append(el('span', 'tag-suggest-mark', '建议'));
+    const coCount = suggestion ? suggestion.counts.get(tag.id) || 0 : 0;
+    row.title = mode === 'manual'
+      ? '点击移除这个标签'
+      : isSuggested
+        ? '常与「' + suggestion.sourceName + '」一起打（' + coCount + ' 次）· 点击确认'
+        : mode === 'weak' ? '弱标签：点击确认并转为手动标签' : '点击打上标签';
     row.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -2344,19 +2433,28 @@ async function quickAddTag(name, entry) {
   const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: true } });
   if (created && Array.isArray(created.tags)) result.tags = created.tags;
   applyTagsPayload(result);
+  setTagSuggestionSession(entry, tag.id);
+  if (tagPopover && !tagPopover.hidden) {
+    renderTagDock(entry, tagDockExpanded);
+    requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
+  }
+  if (player.isOpen) player.renderTags();
   toast('已添加标签：' + tag.name);
 }
 
 function expectedTagDockWidth(entry) {
   const assigned = entry ? tagsOfItems(entry.items) : [];
+  const suggested = entry ? suggestedTagIdsFor(entry) : new Set();
   const tags = assigned.length ? assigned.map((info) => info.tag) : state.tags;
+  const widthTags = tags.concat(state.tags.filter((tag) => suggested.has(tag.id) && !tags.includes(tag)));
   let textWidth = 0;
-  for (const tag of tags) {
+  for (const tag of widthTags) {
     let width = 0;
     for (const ch of String(tag.name || '')) width += ch.charCodeAt(0) > 255 ? 10.5 : 6;
+    if (suggested.has(tag.id)) width += 30;
     textWidth = Math.max(textWidth, width);
   }
-  return clamp(Math.round(textWidth + 38), 132, 214);
+  return clamp(Math.round(textWidth + 38), 132, 230);
 }
 
 function positionTagDock(anchor = tagPopoverCard, side = tagPopoverSide || 'auto') {
@@ -2426,6 +2524,9 @@ function openTagPopoverFor(anchor, entry, options = {}) {
   if (!tagPopover || !anchor || !anchor.isConnected || state.drag || !entry) return;
   clearTimeout(tagPopoverCloseTimer);
   clearTimeout(tagPopoverTimer);
+  const sameDock = !!(tagPopover && !tagPopover.hidden && tagPopoverCard === anchor &&
+    tagSessionKey(tagPopoverEntry) === tagSessionKey(entry));
+  if (!sameDock) clearTagSuggestionSession();
   if (tagPopoverCard && tagPopoverCard !== anchor) tagPopoverCard.classList.remove('tag-dots-out');
   tagPopoverEntry = entry;
   tagPopoverCard = anchor;
@@ -2481,6 +2582,7 @@ function closeTagPopover(delay = 0) {
     tagPopoverSide = 'auto';
     tagDockExpanded = false;
     tagDockInputActive = false;
+    clearTagSuggestionSession();
     // Closing the dock should not strand the stack cloud. If the pointer is
     // still over the source card, a scattered child or the header, keep it.
     const pointerOnStack = !!(

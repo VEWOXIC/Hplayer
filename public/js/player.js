@@ -602,15 +602,29 @@ export class Player {
     if (!this.tagList || !this.item) return;
     const item = this.item;
     const map = this.itemTags[item.id] || {};
+    const suggestion = this.callbacks.getTagSuggestions ? this.callbacks.getTagSuggestions(item) : null;
+    const suggestedIds = suggestion && suggestion.ids ? suggestion.ids : null;
     this.tagList.replaceChildren();
     for (const tag of this.tags) {
       const mode = map[tag.id] || '';
+      const isSuggested = mode !== 'manual' && !!(suggestedIds && suggestedIds.has(tag.id));
+      const isWeak = mode === 'weak' || isSuggested;
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'tag-chip' + (mode ? ' on' : '') + (mode === 'weak' ? ' weak' : '');
+      button.className = 'tag-chip' + ((mode || isSuggested) ? ' on' : '') + (isWeak ? ' weak' : '') + (isSuggested ? ' is-suggested' : '');
       button.style.setProperty('--tag-color', tag.color);
-      button.title = mode === 'manual' ? '点击取消标签' : (mode === 'weak' ? '自动识别的弱标签，点击确认' : '给当前媒体打上标签');
+      button.title = mode === 'manual'
+        ? '点击取消标签'
+        : isSuggested
+          ? '常与刚打的标签一起出现（临时建议，不保存）· 点击确认'
+          : (mode === 'weak' ? '自动识别的弱标签，点击确认' : '给当前媒体打上标签');
       button.textContent = tag.name;
+      if (isSuggested) {
+        const mark = document.createElement('span');
+        mark.className = 'tag-suggest-mark';
+        mark.textContent = '建议';
+        button.append(mark);
+      }
       if (mode === 'manual') {
         const check = document.createElement('span');
         check.className = 'tag-check';
@@ -664,14 +678,17 @@ export class Player {
     } else {
       panel.hidden = true;
       if (buttons[name]) buttons[name].classList.remove('active');
+      if (name === 'tags' && this.callbacks.onTagSessionEnd) this.callbacks.onTagSessionEnd();
       this.scheduleHide();
     }
   }
 
   closePanels() {
+    const tagsWereOpen = !!(this.tagPanel && !this.tagPanel.hidden);
     this.infoPanel.hidden = true;
     this.randomPanel.hidden = true;
     if (this.tagPanel) this.tagPanel.hidden = true;
+    if (tagsWereOpen && this.callbacks.onTagSessionEnd) this.callbacks.onTagSessionEnd();
     this.infoBtn.classList.remove('active');
     this.randomBtn.classList.remove('active');
     if (this.tagBtn) this.tagBtn.classList.remove('active');
