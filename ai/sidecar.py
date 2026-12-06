@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.16.3"
+VERSION = "0.16.4"
 
 
 def log_event(payload):
@@ -980,16 +980,29 @@ class Service:
         manual_ids = [str(v) for v in (payload.get("manualIds") or []) if str(v) in set(ids)]
         manual_count = len(manual_ids)
         visual_count = 0
+        requested_weight = payload.get("visualWeight")
+        explicit_weight = requested_weight is not None
+        visual_weight = 0.0
+        auto_visual_weight = 0.0
         if manual_count >= 2:
             index_map = {media_id: i for i, media_id in enumerate(ids)}
             samples = mat[[index_map[media_id] for media_id in manual_ids]]
             prototypes = build_prototypes(samples)
             visual_scores = np.max(mat @ prototypes.T, axis=1)
-            alpha = max(0.15, 1.0 - manual_count / 10.0)
-            scores = alpha * text_scores + (1.0 - alpha) * visual_scores
+            # Auto mode keeps the previous behaviour: the more manual examples the
+            # user gives, the more the preview trusts their visual prototypes.
+            auto_visual_weight = min(0.85, manual_count / 10.0)
+            if explicit_weight:
+                try:
+                    visual_weight = clamp(float(requested_weight), 0.0, 1.0)
+                except (TypeError, ValueError):
+                    visual_weight = auto_visual_weight
+            else:
+                visual_weight = auto_visual_weight
+            scores = (1.0 - visual_weight) * text_scores + visual_weight * visual_scores
             visual_count = manual_count
         negative_ids = [str(v) for v in (payload.get("negativeIds") or [])]
-        if len(manual_ids) >= 4 and len(negative_ids) >= 4:
+        if not explicit_weight and len(manual_ids) >= 4 and len(negative_ids) >= 4:
             try:
                 from sklearn.linear_model import LogisticRegression
 
@@ -1045,6 +1058,8 @@ class Service:
             "total": len(ids),
             "manualCount": manual_count,
             "visualCount": visual_count,
+            "visualWeight": round(float(visual_weight), 4),
+            "autoVisualWeight": round(float(auto_visual_weight), 4),
             "threshold": round(float(threshold), 5),
             "median": round(float(median), 5),
             "histogram": {

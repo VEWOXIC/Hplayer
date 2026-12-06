@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.16.3';
+const VERSION = '0.16.4';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -3237,7 +3237,8 @@ async function handleApi(req, res, pathname, url) {
         name: ctx.tag.name,
         manualIds: ctx.manualIds,
         negativeIds: ctx.negativeIds,
-        threshold: body.threshold
+        threshold: body.threshold,
+        visualWeight: body.visualWeight
       });
       if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法计算标签' });
       return sendJson(res, 200, { tag: ctx.tag, manualCount: ctx.manualIds.length, preview: result });
@@ -3255,7 +3256,8 @@ async function handleApi(req, res, pathname, url) {
         name: ctx.tag.name,
         manualIds: ctx.manualIds,
         negativeIds: ctx.negativeIds,
-        threshold: body.threshold
+        threshold: body.threshold,
+        visualWeight: body.visualWeight
       });
       if (preview && preview.ok === false) return sendJson(res, 400, { error: preview.error || '无法计算标签' });
       const above = new Set((preview.aboveIds || []).filter((id) => itemById.has(id)));

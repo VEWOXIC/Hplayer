@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-const SERVER_VERSION = PKG.version || '0.16.3';
+const SERVER_VERSION = PKG.version || '0.16.4';
 const PROTOCOL_VERSION = '2024-11-05';
 const PORT_START = 43110;
 const PORT_END = 43119;
@@ -642,14 +642,15 @@ const TOOLS = [
       properties: {
         tagId: { type: 'string', description: '标签 id。' },
         tagName: { type: 'string', description: '标签名。' },
-        threshold: { type: 'number', description: '可选。手动指定阈值；不传则自动推荐。' }
+        threshold: { type: 'number', description: '可选。手动指定阈值；不传则自动推荐。' },
+        visualWeight: { type: 'number', description: '可选。手动样本画面权重 0–1；0 只看标签语义，1 只看手动样本。不传则按样本数自动。' }
       },
       additionalProperties: false
     },
     handler: async (args) => {
       const ctx = await loadContext();
       const tag = resolveTagFrom(ctx, args);
-      const data = await api('/api/ai/tag/preview', { method: 'POST', body: { tagId: tag.id, threshold: args && args.threshold }, timeout: 120000 });
+      const data = await api('/api/ai/tag/preview', { method: 'POST', body: { tagId: tag.id, threshold: args && args.threshold, visualWeight: args && args.visualWeight }, timeout: 120000 });
       const preview = data.preview || {};
       return {
         tag: data.tag || tag,
@@ -657,6 +658,8 @@ const TOOLS = [
         threshold: preview.threshold,
         above: preview.above,
         visualCount: preview.visualCount,
+        visualWeight: preview.visualWeight,
+        autoVisualWeight: preview.autoVisualWeight,
         top: asArray(preview.top || preview.items).slice(0, 20),
         histogram: preview.histogram
       };
@@ -670,14 +673,15 @@ const TOOLS = [
       properties: {
         tagId: { type: 'string', description: '标签 id。' },
         tagName: { type: 'string', description: '标签名。' },
-        threshold: { type: 'number', description: '可选。手动指定阈值；不传则自动推荐。' }
+        threshold: { type: 'number', description: '可选。手动指定阈值；不传则自动推荐。' },
+        visualWeight: { type: 'number', description: '可选。手动样本画面权重 0–1；0 只看标签语义，1 只看手动样本。不传则按样本数自动。' }
       },
       additionalProperties: false
     },
     handler: async (args) => {
       const ctx = await loadContext();
       const tag = resolveTagFrom(ctx, args);
-      const data = await api('/api/ai/tag/apply', { method: 'POST', body: { tagId: tag.id, threshold: args && args.threshold }, timeout: 180000 });
+      const data = await api('/api/ai/tag/apply', { method: 'POST', body: { tagId: tag.id, threshold: args && args.threshold, visualWeight: args && args.visualWeight }, timeout: 180000 });
       return {
         ok: true,
         tag: data.tag || tag,

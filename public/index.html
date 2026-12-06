@@ -210,7 +210,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.16.3</span>
+        <span id="versionLabel" class="version">v0.16.4</span>
       </div>
     </footer>
   </div>
@@ -444,8 +444,10 @@
         <div><p class="eyebrow">AI TAG FILTER</p><h2 id="aiTagTitle">AI 筛选标签</h2></div>
         <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
-      <p class="modal-desc">先用文本描述找出候选画面；手动样本达到 2 个后，会自动改用这些样本的视觉原型。拖动阈值可以控制强弱标签的范围。</p>
+      <p class="modal-desc">先用标签语义找出候选画面；手动样本达到 2 个后，可以拖动权重决定多大程度参考这些样本的画面。拖动阈值可以控制强弱标签的范围。</p>
       <p id="aiTagStats" class="ai-tag-stats">正在计算…</p>
+      <label class="field ai-weight-row"><span>手动样本权重</span><span class="field-inline"><input id="aiTagWeight" class="range" type="range" min="0" max="100" step="1" value="0" disabled><em id="aiTagWeightValue" class="ai-weight-value">自动</em></span></label>
+      <p id="aiTagWeightHint" class="hint ai-weight-hint">0% 只看标签语义，100% 只看手动样本画面；样本达到 2 个后可调。</p>
       <canvas id="aiTagHist" class="ai-tag-hist" width="620" height="130"></canvas>
       <label class="field ai-threshold-row"><span>置信度阈值</span><span class="field-inline"><input id="aiTagThreshold" class="range" type="range" min="-1" max="1" step="0.005"><em id="aiTagThresholdValue">0.00</em></span></label>
       <p id="aiTagAbove" class="hint"></p>

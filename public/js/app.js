@@ -104,6 +104,7 @@ const state = {
   aiPollTimer: 0,
   aiTagContext: null,
   aiTagPreview: null,
+  aiTagVisualWeight: null,
   aiTagToken: 0,
   aiTagTimer: 0,
   aiSearchItems: [],
@@ -260,7 +261,7 @@ function cacheEls() {
     'aiInstallLog', 'aiIndexCount', 'aiIndexBtn', 'aiReindexBtn', 'aiCancelIndexBtn', 'aiProgress', 'aiBarFill',
     'aiProgressText', 'aiSearchInput', 'aiSearchBtn', 'aiSearchResults', 'aiMapBtn',
     'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
-    'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
+    'aiTagWeight', 'aiTagWeightValue', 'aiTagWeightHint', 'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
     'aiMapDialog', 'aiMapCanvas', 'aiMapMeta', 'aiClusterList', 'aiMapRandomBtn', 'aiMapHint',
     'playerSimilarBtn', 'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
@@ -328,6 +329,12 @@ function bindUi() {
   });
   els.aiMapBtn.addEventListener('click', () => openAiMap());
   els.aiTagThreshold.addEventListener('input', () => scheduleAiTagPreview());
+  els.aiTagWeight.addEventListener('input', () => {
+    state.aiTagVisualWeight = clamp(Number(els.aiTagWeight.value) / 100, 0, 1);
+    els.aiTagWeightValue.textContent = Math.round(state.aiTagVisualWeight * 100) + '%';
+    clearTimeout(state.aiTagTimer);
+    state.aiTagTimer = setTimeout(() => loadAiTagPreview(null), 260);
+  });
   els.aiTagApplyBtn.addEventListener('click', () => applyAiTag());
   els.aiMapCanvas.addEventListener('click', (event) => handleAiMapClick(event));
   els.aiMapRandomBtn.addEventListener('click', () => playAiMapCluster());
@@ -3210,8 +3217,13 @@ function openAiTagDialog(tagId) {
   if (els.tagsDialog.open) els.tagsDialog.close();
   state.aiTagContext = tag;
   state.aiTagPreview = null;
+  state.aiTagVisualWeight = null;
   els.aiTagTitle.textContent = 'AI 筛选：' + tag.name;
   els.aiTagStats.textContent = '正在计算整库相似度…';
+  els.aiTagWeight.value = '0';
+  els.aiTagWeight.disabled = true;
+  els.aiTagWeightValue.textContent = '自动';
+  els.aiTagWeightHint.textContent = '0% 只看标签语义，100% 只看手动样本画面；样本达到 2 个后可调。';
   els.aiTagAbove.textContent = '';
   els.aiTagPreviewList.replaceChildren();
   els.aiTagApplyBtn.disabled = true;
@@ -3227,6 +3239,7 @@ async function loadAiTagPreview(threshold) {
   try {
     const body = { tagId: tag.id };
     if (threshold !== null && threshold !== undefined) body.threshold = threshold;
+    if (state.aiTagVisualWeight !== null) body.visualWeight = state.aiTagVisualWeight;
     const data = await api('/api/ai/tag/preview', { body });
     if (token !== state.aiTagToken) return;
     state.aiTagPreview = data.preview;
@@ -3245,8 +3258,19 @@ function renderAiTagPreview(preview, manualCount) {
   const total = Number(preview.total) || 0;
   const above = Number(preview.above) || 0;
   const threshold = Number(preview.threshold) || 0;
+  const sampleCount = Number(preview.manualCount || manualCount) || 0;
+  const effectiveWeight = Number(preview.visualWeight);
+  const weightPct = Number.isFinite(effectiveWeight) ? Math.round(clamp(effectiveWeight, 0, 1) * 100) : 0;
+  if (Number.isFinite(effectiveWeight)) {
+    els.aiTagWeight.value = String(weightPct);
+    els.aiTagWeight.disabled = sampleCount < 2;
+    els.aiTagWeightValue.textContent = sampleCount < 2
+      ? '自动'
+      : (state.aiTagVisualWeight === null ? '自动 ' + weightPct + '%' : weightPct + '%');
+  }
+  const weightText = sampleCount < 2 ? '仅标签语义' : '画面 ' + weightPct + '% / 语义 ' + (100 - weightPct) + '%';
   els.aiTagStats.textContent = total
-    ? '已索引 ' + total + ' 项 · 手动样本 ' + (preview.manualCount || manualCount) + ' 个 · ' + (preview.visualCount ? '视觉原型 + 文本' : '文本描述') + (preview.median !== undefined ? ' · 中位数 ' + Number(preview.median).toFixed(3) : '')
+    ? '已索引 ' + total + ' 项 · 手动样本 ' + sampleCount + ' 个 · ' + weightText + (preview.median !== undefined ? ' · 中位数 ' + Number(preview.median).toFixed(3) : '')
     : '还没有已索引的媒体';
   const edges = preview.histogram && preview.histogram.edges ? preview.histogram.edges : [-1, 1];
   const low = Number(edges[0]);
@@ -3319,9 +3343,9 @@ async function applyAiTag() {
   if (!tag) return;
   els.aiTagApplyBtn.disabled = true;
   try {
-    const data = await api('/api/ai/tag/apply', {
-      body: { tagId: tag.id, threshold: Number(els.aiTagThreshold.value) }
-    });
+    const body = { tagId: tag.id, threshold: Number(els.aiTagThreshold.value) };
+    if (state.aiTagVisualWeight !== null) body.visualWeight = state.aiTagVisualWeight;
+    const data = await api('/api/ai/tag/apply', { body });
     applyTagsPayload({ tags: data.tags, itemTags: data.itemTags });
     toast('已应用 ' + data.applied + ' 个弱标签，移除 ' + data.removed + ' 个旧弱标签');
     els.aiTagDialog.close();

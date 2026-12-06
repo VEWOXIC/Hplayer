@@ -2384,6 +2384,10 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .ai-tag-modal { width: min(720px, calc(100vw - 40px)); }
 .ai-tag-stats { margin: 10px 0 8px; font-size: 12px; color: var(--muted); }
 .ai-tag-hist { width: 100%; height: 110px; display: block; border: 1px solid var(--line); border-radius: 10px; background: rgba(0,0,0,.2); }
+.ai-weight-row { margin-top: 10px; }
+.ai-weight-row .field-inline { gap: 8px; }
+.ai-weight-value { min-width: 58px; }
+.ai-weight-hint { margin: 4px 0 8px; }
 .ai-threshold-row { margin-top: 12px; }
 .ai-map-modal { width: min(1060px, calc(100vw - 40px)); }
 .ai-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 236px; gap: 14px; margin-top: 12px; }
