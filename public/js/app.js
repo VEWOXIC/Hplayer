@@ -5523,6 +5523,9 @@ function syncLocalSelectionUi() {
   if (els.localClearBtn) els.localClearBtn.disabled = busy || !state.localImportFiles.length;
   if (els.localStartBtn) els.localStartBtn.disabled = busy || !state.localImportFiles.length;
   if (els.localPickBtn) els.localPickBtn.disabled = busy;
+  if (els.localSourceSelect) {
+    els.localSourceSelect.disabled = busy || !(state.sources || []).some((source) => source.enabled);
+  }
 }
 
 function renderLocalImportFiles() {
