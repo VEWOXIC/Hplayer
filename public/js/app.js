@@ -2099,29 +2099,70 @@ function entryManualTagIds(entry) {
 // Build a throw-away suggestion set from historical manual co-occurrence.
 // Only tags that were manually applied together on another media count; AI weak
 // tags are deliberately ignored so the suggestions do not reinforce noise.
-function setTagSuggestionSession(entry, tagId) {
+// The query is the whole set of manual tags currently on this entry, not just
+// the last one. Relevance is a Laplace-smoothed cosine against that set; a
+// media carrying several of the current tags contributes proportionally more.
+// Smoothing keeps one-off pairs from looking artificially strong, and the final
+// cut is a score threshold + top-5 rank rather than a hard co-occurrence count.
+function setTagSuggestionSession(entry) {
   tagSuggestionSession = null;
-  if (!entry || !tagId || tagId === BLOCK_TAG_ID) return;
-  const counts = new Map();
+  if (!entry) return;
+  const manualOnEntry = entryManualTagIds(entry);
+  manualOnEntry.delete(BLOCK_TAG_ID);
+  if (!manualOnEntry.size) return;
+  const manualMaps = [];
+  const tagCounts = new Map();
   for (const map of Object.values(state.itemTags || {})) {
-    if (!map || map[tagId] !== 'manual') continue;
+    if (!map) continue;
+    let hasManual = false;
+    for (const [id, mode] of Object.entries(map)) {
+      if (mode !== 'manual') continue;
+      hasManual = true;
+      tagCounts.set(id, (tagCounts.get(id) || 0) + 1);
+    }
+    if (hasManual) manualMaps.push(map);
+  }
+  const counts = new Map();
+  const weighted = new Map();
+  let sourceWeight = 0;
+  for (const map of manualMaps) {
+    let hits = 0;
+    for (const id of manualOnEntry) {
+      if (map[id] === 'manual') hits += 1;
+    }
+    if (!hits) continue;
+    sourceWeight += hits;
     for (const [otherId, mode] of Object.entries(map)) {
-      if (otherId === tagId || otherId === BLOCK_TAG_ID || mode !== 'manual') continue;
+      if (mode !== 'manual' || manualOnEntry.has(otherId) || otherId === BLOCK_TAG_ID) continue;
       counts.set(otherId, (counts.get(otherId) || 0) + 1);
+      weighted.set(otherId, (weighted.get(otherId) || 0) + hits);
     }
   }
+  if (!sourceWeight) return;
   const known = new Set(state.tags.map((tag) => tag.id));
-  const manualOnEntry = entryManualTagIds(entry);
-  const rows = [...counts.entries()]
-    .filter(([id, count]) => count >= 2 && known.has(id) && !manualOnEntry.has(id))
-    .sort((a, b) => b[1] - a[1] || tagNameById(a[0]).localeCompare(tagNameById(b[0]), 'zh-Hans-CN'))
-    .slice(0, 5);
+  const rows = [...counts.keys()]
+    .filter((id) => known.has(id) && !manualOnEntry.has(id))
+    .map((id) => ({
+      id,
+      count: counts.get(id),
+      score: weighted.get(id) / Math.sqrt((sourceWeight + 1) * ((tagCounts.get(id) || 0) + 1))
+    }))
+    .sort((a, b) => b.score - a.score || b.count - a.count || tagNameById(a.id).localeCompare(tagNameById(b.id), 'zh-Hans-CN'));
   if (!rows.length) return;
+  const topScore = rows[0].score;
+  const minScore = Math.max(0.15, topScore * 0.3);
+  const picked = rows.filter((row) => row.score >= minScore).slice(0, 5);
+  if (!picked.length) return;
+  const sourceNames = [...manualOnEntry].map((id) => tagNameById(id)).filter(Boolean);
+  const sourceLabel = sourceNames.length <= 2
+    ? sourceNames.map((name) => '「' + name + '」').join('')
+    : '当前 ' + sourceNames.length + ' 个标签';
   tagSuggestionSession = {
     key: tagSessionKey(entry),
-    tagId,
-    sourceName: tagNameById(tagId),
-    counts: new Map(rows)
+    sourceIds: [...manualOnEntry],
+    sourceLabel,
+    counts: new Map(picked.map((row) => [row.id, row.count])),
+    scores: new Map(picked.map((row) => [row.id, row.score]))
   };
 }
 
@@ -2230,8 +2271,7 @@ async function toggleTagForItems(items, tag, value) {
     toast(err.message || '无法更新标签', { type: 'error' });
     return;
   }
-  if (enabled) setTagSuggestionSession({ items }, tag.id);
-  else clearTagSuggestionSession();
+  setTagSuggestionSession({ items });
   if (player.isOpen) player.renderTags();
   const dockTarget = tagPopoverEntry || dockEntry || (dockCard && dockCard._entry);
   if (dockTarget && tagPopover && !tagPopover.hidden) {
@@ -2295,9 +2335,9 @@ function renderTagDock(entry, expanded = tagDockExpanded) {
   const assigned = state.tags.filter((tag) => assignedIds.has(tag.id));
   const assignedManual = assigned.filter((tag) => modeById.get(tag.id) === 'manual');
   const assignedWeak = assigned.filter((tag) => modeById.get(tag.id) !== 'manual');
-  const suggestCount = (tag) => (suggestion ? suggestion.counts.get(tag.id) || 0 : 0);
+  const suggestScore = (tag) => (suggestion && suggestion.scores ? suggestion.scores.get(tag.id) || 0 : 0);
   const suggestedTags = state.tags.filter((tag) => suggested.has(tag.id) && modeById.get(tag.id) !== 'manual')
-    .sort((a, b) => suggestCount(b) - suggestCount(a) || a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    .sort((a, b) => suggestScore(b) - suggestScore(a) || a.name.localeCompare(b.name, 'zh-Hans-CN'));
   const otherWeak = assignedWeak.filter((tag) => !suggested.has(tag.id));
   const rest = state.tags.filter((tag) => !assignedIds.has(tag.id) && !suggested.has(tag.id));
   const weakBlock = suggestedTags.concat(otherWeak);
@@ -2340,10 +2380,11 @@ function renderTagDock(entry, expanded = tagDockExpanded) {
     row.append(dot, el('span', 'tag-dock-name', tag.name));
     if (isSuggested) row.append(el('span', 'tag-suggest-mark', '建议'));
     const coCount = suggestion ? suggestion.counts.get(tag.id) || 0 : 0;
+    const coScore = suggestScore(tag);
     row.title = mode === 'manual'
       ? '点击移除这个标签'
       : isSuggested
-        ? '常与「' + suggestion.sourceName + '」一起打（' + coCount + ' 次）· 点击确认'
+        ? '常与' + suggestion.sourceLabel + '一起打（' + coCount + ' 次 · 相关度 ' + Math.round(coScore * 100) + '%）· 点击确认'
         : mode === 'weak' ? '弱标签：点击确认并转为手动标签' : '点击打上标签';
     row.addEventListener('click', (event) => {
       event.preventDefault();
