@@ -232,6 +232,7 @@ export class Player {
     this.root.classList.remove('error');
     const item = this.items[this.index];
     this.item = item;
+    if (this.callbacks.onItem) this.callbacks.onItem(item);
     this.itemCompleted = false;
     if (!item) { this.close('auto'); return; }
     this.imageElapsed = 0;
@@ -631,6 +632,7 @@ export class Player {
     if (!panel) return;
     const shouldOpen = force === undefined ? panel.hidden : !!force;
     if (shouldOpen) {
+      if (this.callbacks.onPanel) this.callbacks.onPanel(name);
       this.closePanels();
       panel.hidden = false;
       if (buttons[name]) buttons[name].classList.add('active');

@@ -1,6 +1,6 @@
 {
   "name": "HolyPlayer AI 语义模块",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Local SigLIP2 image/video embeddings. No media leaves this machine.",
   "defaultModel": "siglip2-so400m-patch14-224",
   "models": {

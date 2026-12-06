@@ -155,11 +155,14 @@ let tagPopoverCard = null;
 let tagPopoverDialog = null;
 let tagPopoverTimer = 0;
 let tagPopoverCloseTimer = 0;
+let tagPopoverContext = 'card';
+let tagPopoverSide = 'auto';
 let tagDockExpanded = false;
 let tagDockInputActive = false;
 let hoverStage = null;
 let hoverStageCard = null;
 let hoverStageHideTimer = 0;
+let hoverStageExitTimer = 0;
 let cardDetail = null;
 let cardDetailEntry = null;
 
@@ -169,7 +172,19 @@ const player = new Player({
   onBlock: (item) => toggleBlock(item),
   onReveal: (item) => revealItem(item),
   onOpenExternal: (item) => openExternal(item),
-  onClose: () => { updateStatus(); },
+  onClose: () => {
+    if (tagPopoverContext === 'player') closeTagPopover(0);
+    updateStatus();
+  },
+  onPanel: () => {
+    if (tagPopoverContext === 'player') closeTagPopover(0);
+  },
+  onItem: (item) => {
+    if (!item || !tagPopover || tagPopover.hidden || tagPopoverContext !== 'player') return;
+    tagPopoverEntry = { items: [item] };
+    renderTagDock(tagPopoverEntry, tagDockExpanded);
+    requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
+  },
   onRandomChange: (key, value) => setSetting('random.' + key, value, { quiet: true }),
   onShuffle: () => shufflePlay(),
   getStack: (item) => (item && item.stackId ? state.stackMap.get(item.stackId) : null),
@@ -347,10 +362,11 @@ function bindUi() {
   els.tagPopover.addEventListener('mouseenter', () => {
     clearTimeout(tagPopoverCloseTimer);
     clearTimeout(stackPopoverCloseTimer);
+    clearTimeout(hoverStageExitTimer);
     if (!tagDockExpanded && tagPopoverEntry) {
       tagDockExpanded = true;
       renderTagDock(tagPopoverEntry, true);
-      requestAnimationFrame(positionTagDock);
+      requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
     }
   });
   // The dock lives outside the preview overlay. Wheel-scrolling its list must
@@ -363,6 +379,22 @@ function bindUi() {
   }, { passive: true });
   els.tagPopover.addEventListener('mouseleave', () => {
     if (tagDockInputActive) return;
+    if (tagPopoverContext === 'stage') {
+      scheduleCloseTagPopover(180);
+      const stage = hoverStage;
+      if (stage && !stage.matches(':hover')) {
+        clearTimeout(hoverStageExitTimer);
+        hoverStageExitTimer = setTimeout(() => {
+          if (tagPopover && tagPopover.matches(':hover')) return;
+          if (hoverStageCard) stopHoverPreview(hoverStageCard);
+        }, 220);
+      }
+      return;
+    }
+    if (tagPopoverContext === 'player') {
+      scheduleCloseTagPopover(180);
+      return;
+    }
     scheduleCloseTagPopover();
     const card = tagPopoverCard;
     if (card) setTimeout(() => { if (tagPopoverCard === card && !card.matches(':hover')) stopHoverPreview(card); }, 80);
@@ -373,6 +405,19 @@ function bindUi() {
     if (tagPopoverCard && tagPopoverCard.contains(event.target)) return;
     closeTagPopover(0);
   });
+  // In the full player, the left screen edge is the quick-tag handle. There is
+  // deliberately no extra button: the dock appears while the pointer is there.
+  const playerTagEdge = document.getElementById('playerTagEdge');
+  if (playerTagEdge) {
+    playerTagEdge.addEventListener('mouseenter', () => {
+      if (!player.isOpen || !player.item) return;
+      if (tagPopoverContext === 'player' && tagPopover && !tagPopover.hidden && tagPopoverEntry && tagPopoverEntry.items && tagPopoverEntry.items[0] === player.item) return;
+      openTagPopoverFor(playerTagEdge, { items: [player.item] }, { context: 'player', side: 'right' });
+    });
+    playerTagEdge.addEventListener('mouseleave', () => {
+      if (tagPopoverContext === 'player') scheduleCloseTagPopover(180);
+    });
+  }
   els.createTagBtn.addEventListener('click', () => createTag());
   els.newTagName.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); createTag(); }
@@ -599,6 +644,11 @@ function bindUi() {
 }
 
 function handleGlobalKey(event) {
+  if (event.key === 'Escape' && tagPopover && !tagPopover.hidden && (tagPopoverContext === 'stage' || tagPopoverContext === 'player')) {
+    event.preventDefault();
+    closeTagPopover(0);
+    return;
+  }
   if (player.isOpen) {
     if (player.handleKey(event)) event.preventDefault();
     return;
@@ -1960,7 +2010,7 @@ async function toggleTagForItems(items, tag, value) {
   if (dockTarget && tagPopover && !tagPopover.hidden) {
     tagPopoverEntry = dockTarget;
     renderTagDock(dockTarget, tagDockExpanded);
-    requestAnimationFrame(positionTagDock);
+    requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
   }
 }
 
@@ -1994,7 +2044,7 @@ function refreshTagViews() {
   if (tagPopover && !tagPopover.hidden && dockEntry) {
     tagPopoverEntry = dockEntry;
     renderTagDock(dockEntry, tagDockExpanded);
-    requestAnimationFrame(positionTagDock);
+    requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
   }
   if (player.isOpen) player.renderTags();
   const previousFilterKey = tagFilterKey();
@@ -2100,7 +2150,7 @@ async function handleTagDockInput(event, entry, input) {
     await quickAddTag(name, entry);
     tagDockInputActive = false;
     renderTagDock(entry, true);
-    requestAnimationFrame(positionTagDock);
+    requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
   } catch (err) {
     input.disabled = false;
     input.focus();
@@ -2136,21 +2186,30 @@ function expectedTagDockWidth(entry) {
   return clamp(Math.round(textWidth + 38), 132, 214);
 }
 
-function positionTagDock() {
-  if (!tagPopover || tagPopover.hidden || !tagPopoverCard) return;
-  const rect = tagPopoverCard.getBoundingClientRect();
+function positionTagDock(anchor = tagPopoverCard, side = tagPopoverSide || 'auto') {
+  if (!tagPopover || tagPopover.hidden || !anchor) return;
+  const rect = anchor.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
-  if (tagPopoverList) tagPopoverList.style.maxHeight = Math.max(24, Math.floor(rect.height - 4)) + 'px';
+  const floating = tagPopoverContext === 'stage' || tagPopoverContext === 'player';
+  const maxList = floating
+    ? Math.min(340, Math.floor(vh * 0.62), Math.max(24, Math.floor(rect.height - 4)))
+    : Math.max(24, Math.floor(rect.height - 4));
+  if (tagPopoverList) tagPopoverList.style.maxHeight = maxList + 'px';
   const width = tagPopover.offsetWidth || 150;
   const height = tagPopover.offsetHeight || 120;
-  let left = rect.right - 4;
-  if (left + width > vw - 10) left = rect.left - width + 4;
+  let left;
+  if (side === 'left') left = rect.left - width - 8;
+  else if (side === 'right') left = rect.right + 8;
+  else {
+    left = rect.right - 4;
+    if (left + width > vw - 10) left = rect.left - width + 4;
+  }
   left = clamp(left, 10, Math.max(10, vw - width - 10));
-  let top = rect.top + 34;
+  let top = floating ? rect.top + Math.max(0, (rect.height - height) / 2) : rect.top + 34;
   if (top + height > vh - 10) top = vh - height - 10;
   top = clamp(top, 10, Math.max(10, vh - height - 10));
-  tagPopover.classList.toggle('is-left', left < rect.left);
+  tagPopover.classList.toggle('is-left', side === 'left' || left < rect.left);
   tagPopover.style.left = Math.round(left) + 'px';
   tagPopover.style.top = Math.round(top) + 'px';
 }
@@ -2165,16 +2224,20 @@ function scheduleTagPopover(card, entry) {
   tagPopoverTimer = setTimeout(() => { tagPopoverTimer = 0; openTagPopover(card, entry); }, 80);
 }
 
-function openTagPopover(card, entry) {
+function openTagPopoverFor(anchor, entry, options = {}) {
   ensureTagPopover();
-  if (!tagPopover || !card || !card.isConnected || state.drag) return;
-  if (tagPopoverCard && tagPopoverCard !== card) tagPopoverCard.classList.remove('tag-dots-out');
+  if (!tagPopover || !anchor || !anchor.isConnected || state.drag || !entry) return;
+  clearTimeout(tagPopoverCloseTimer);
+  clearTimeout(tagPopoverTimer);
+  if (tagPopoverCard && tagPopoverCard !== anchor) tagPopoverCard.classList.remove('tag-dots-out');
   tagPopoverEntry = entry;
-  tagPopoverCard = card;
+  tagPopoverCard = anchor;
+  tagPopoverContext = options.context || 'card';
+  tagPopoverSide = options.side || 'auto';
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
   // A <dialog> lives in the top layer, so a body-level dock would be painted
   // behind its backdrop. Move the dock into the dialog while it is open.
-  const dialogHost = card.closest('dialog[open]');
+  const dialogHost = anchor.closest('dialog[open]');
   if (dialogHost) {
     if (tagPopover.parentElement !== dialogHost) dialogHost.append(tagPopover);
     dialogHost.classList.add('has-tag-dock');
@@ -2187,8 +2250,12 @@ function openTagPopover(card, entry) {
   tagDockInputActive = false;
   renderTagDock(entry, false);
   tagPopover.hidden = false;
-  card.classList.add('tag-dots-out');
-  positionTagDock();
+  if (options.markCard) anchor.classList.add('tag-dots-out');
+  positionTagDock(anchor, tagPopoverSide);
+}
+
+function openTagPopover(card, entry) {
+  openTagPopoverFor(card, entry, { context: 'card', markCard: true });
 }
 
 function scheduleCloseTagPopover(delay = 80) {
@@ -2211,6 +2278,8 @@ function closeTagPopover(delay = 0) {
     tagPopoverDialog = null;
     tagPopoverEntry = null;
     tagPopoverCard = null;
+    tagPopoverContext = 'card';
+    tagPopoverSide = 'auto';
     tagDockExpanded = false;
     tagDockInputActive = false;
     // Closing the dock should not strand the stack cloud. If the pointer is
@@ -3583,6 +3652,12 @@ function createCard(entry, index) {
   card.addEventListener('mouseleave', (event) => {
     clearTimeout(hoverTimer);
     const toDock = !!(event.relatedTarget && tagPopover && tagPopover.contains(event.relatedTarget));
+    const toStage = !!(event.relatedTarget && event.relatedTarget.closest && event.relatedTarget.closest('.hover-stage'));
+    if (toStage) {
+      clearTimeout(tagPopoverCloseTimer);
+      clearTimeout(hoverStageExitTimer);
+      return;
+    }
     if (toDock) {
       clearTimeout(tagPopoverCloseTimer);
     } else {
@@ -3623,6 +3698,21 @@ function ensureHoverStage() {
   if (hoverStage) return hoverStage;
   hoverStage = el('div', 'hover-stage');
   hoverStage.hidden = true;
+  hoverStage.addEventListener('mouseenter', () => {
+    clearTimeout(hoverStageExitTimer);
+    clearTimeout(hoverStageHideTimer);
+  });
+  hoverStage.addEventListener('mouseleave', () => {
+    clearTimeout(hoverStageExitTimer);
+    hoverStageExitTimer = setTimeout(() => {
+      if (tagPopover && (tagPopover.matches(':hover') || tagPopover.contains(document.activeElement))) return;
+      if (hoverStageCard) stopHoverPreview(hoverStageCard);
+    }, 180);
+  });
+  hoverStage.addEventListener('click', (event) => {
+    if (event.target.closest('.hover-stage-tag-zone')) return;
+    if (hoverStageCard && hoverStageCard._entry) openEntry(hoverStageCard._entry);
+  });
   document.body.append(hoverStage);
   return hoverStage;
 }
@@ -3702,6 +3792,19 @@ function expandHoverPreview(card, entry, item = entry.cover) {
     }, { once: true });
   }
   stage.append(media);
+  for (const side of ['left', 'right']) {
+    const zone = el('div', 'hover-stage-tag-zone is-' + side);
+    zone.dataset.side = side;
+    zone.addEventListener('mouseenter', () => {
+      clearTimeout(hoverStageExitTimer);
+      if (hoverStageCard !== card) return;
+      openTagPopoverFor(zone, entry, { context: 'stage', side });
+    });
+    zone.addEventListener('mouseleave', () => {
+      if (tagPopoverContext === 'stage') scheduleCloseTagPopover(180);
+    });
+    stage.append(zone);
+  }
 
   stage.style.transition = 'none';
   stage.style.left = Math.round(rect.left) + 'px';
@@ -3728,6 +3831,7 @@ function expandHoverPreview(card, entry, item = entry.cover) {
 function collapseHoverPreview(card) {
   if (!hoverStage || hoverStageCard !== card) return;
   const stage = hoverStage;
+  if (tagPopoverContext === 'stage' && tagPopoverCard && stage.contains(tagPopoverCard)) closeTagPopover(0);
   hoverStageCard = null;
   card.classList.remove('preview-zoomed');
   const media = stage.firstElementChild;

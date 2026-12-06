@@ -17,9 +17,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HolyPlayer")]
 [assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
 [assembly: AssemblyProduct("HolyPlayer")]
-[assembly: AssemblyVersion("0.16.0.0")]
-[assembly: AssemblyFileVersion("0.16.0.0")]
-[assembly: AssemblyInformationalVersion("0.16.0")]
+[assembly: AssemblyVersion("0.16.1.0")]
+[assembly: AssemblyFileVersion("0.16.1.0")]
+[assembly: AssemblyInformationalVersion("0.16.1")]
 
 namespace HolyPlayer
 {

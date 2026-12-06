@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.16.0';
+const VERSION = '0.16.1';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -35,6 +35,9 @@ const META_VERSION = 4;
 setupProxy();
 
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.gif', '.webp', '.avif', '.bmp', '.svg']);
+// Formats whose dimensions we can verify cheaply from the file header. A
+// failed probe on these almost always means the file is truncated or corrupt.
+const IMAGE_PROBE_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.gif', '.webp', '.bmp']);
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov', '.ogv', '.ogg', '.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts']);
 const PLAYABLE_VIDEO_EXT = new Set(['.mp4', '.m4v', '.webm', '.mov', '.ogv', '.ogg']);
 const SKIP_DIRS = new Set([
@@ -452,7 +455,9 @@ async function saveCache() {
 }
 
 function getTime(item) {
-  return item.birthtimeMs || item.mtimeMs || 0;
+  // mtime is the media's actual timestamp; birthtime is only the local copy /
+  // download time and makes imported files look brand new.
+  return item.mtimeMs || item.birthtimeMs || 0;
 }
 
 function pad2(value) {
@@ -1155,6 +1160,9 @@ async function walkMedia(root, previousMap, report) {
               if (probed) {
                 meta.width = probed.width || null;
                 meta.height = probed.height || null;
+                meta.playable = true;
+              } else if (IMAGE_PROBE_EXT.has(ext)) {
+                meta.playable = false;
               }
             } else if (ext === '.mp4' || ext === '.m4v' || ext === '.mov') {
               const probed = await probeMp4(abs);
@@ -1185,7 +1193,7 @@ async function walkMedia(root, previousMap, report) {
             width: meta.width || null,
             height: meta.height || null,
             duration: meta.duration || null,
-            playable: kind === 'image' ? true : (meta.playable !== undefined ? meta.playable : PLAYABLE_VIDEO_EXT.has(ext)),
+            playable: kind === 'image' ? (meta.playable !== false) : (meta.playable !== undefined ? meta.playable : PLAYABLE_VIDEO_EXT.has(ext)),
             playbackNote: kind === 'video' ? (meta.playbackNote || null) : null,
             videoCodec: kind === 'video' ? (meta.videoCodec || null) : null,
             audioCodec: kind === 'video' ? (meta.audioCodec || null) : null,
