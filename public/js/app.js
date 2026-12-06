@@ -45,6 +45,8 @@ const DURATION_RANGES = { short: [0, 15], medium: [15, 60], long: [60, 300], ver
 const COMPAT_DISMISS_KEY = 'hplayer.hevc-banner-dismissed';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const TAG_FILTER_KEY = 'holyplayer.tag-filter';
+const BLOCK_TAG_ID = '__blocked';
+const BLOCK_TAG = { id: BLOCK_TAG_ID, name: '已屏蔽', color: '#ef5b72', system: true };
 
 const state = {
   version: '0.1',
@@ -499,6 +501,8 @@ function bindUi() {
     renderTagColors();
   });
   els.tagList.addEventListener('click', (event) => {
+    const systemFilter = event.target.closest('[data-tag-system-filter]');
+    if (systemFilter) { focusBlockedTag(); return; }
     const rename = event.target.closest('[data-tag-rename]');
     if (rename) { renameTag(rename.getAttribute('data-tag-rename')); return; }
     const ai = event.target.closest('[data-tag-ai]');
@@ -892,7 +896,7 @@ function syncSettingsUi() {
   if (els.settingAiEnabled) els.settingAiEnabled.checked = !!(s.ai && s.ai.enabled);
   applyAiStatusUi();
   els.showBlockedBtn.classList.toggle('active', !!s.showBlocked);
-  els.showBlockedBtn.title = s.showBlocked ? '隐藏屏蔽媒体' : '显示屏蔽媒体';
+  els.showBlockedBtn.title = s.showBlocked ? '隐藏已屏蔽媒体' : '显示已屏蔽媒体';
   els.grid.dataset.size = s.gridSize || 'medium';
   els.grid.dataset.layout = s.gridLayout === 'flow' ? 'flow' : 'grid';
   $$('#densityButtons [data-size]').forEach((button) => {
@@ -1047,8 +1051,22 @@ function matchesStackQuery(item, query) {
 }
 
 
+function tagFilterChoices() {
+  return [BLOCK_TAG, ...state.tags];
+}
+
+function tagNameById(id) {
+  if (id === BLOCK_TAG_ID) return BLOCK_TAG.name;
+  const tag = state.tags.find((item) => item.id === id);
+  return tag ? tag.name : '标签';
+}
+
+function blockedVisible() {
+  return !!state.settings.showBlocked || activeTagFilterIds().includes(BLOCK_TAG_ID);
+}
+
 function activeTagFilterIds() {
-  const known = new Set(state.tags.map((tag) => tag.id));
+  const known = new Set([BLOCK_TAG_ID, ...state.tags.map((tag) => tag.id)]);
   return state.tagFilterIds.filter((id) => known.has(id));
 }
 
@@ -1060,8 +1078,9 @@ function itemMatchesTagFilter(item) {
   const selected = activeTagFilterIds();
   if (!selected.length) return true;
   const assigned = state.itemTags[item.id] || {};
-  if (state.tagFilterMode === 'and') return selected.every((id) => !!assigned[id]);
-  return selected.some((id) => !!assigned[id]);
+  const has = (id) => id === BLOCK_TAG_ID ? !!state.blocks[item.id] : !!assigned[id];
+  if (state.tagFilterMode === 'and') return selected.every(has);
+  return selected.some(has);
 }
 
 function tagFilterKey() {
@@ -1085,7 +1104,7 @@ function saveTagFilter() {
 }
 
 function pruneTagFilter() {
-  const known = new Set(state.tags.map((tag) => tag.id));
+  const known = new Set([BLOCK_TAG_ID, ...state.tags.map((tag) => tag.id)]);
   const next = state.tagFilterIds.filter((id) => known.has(id));
   if (next.length !== state.tagFilterIds.length) {
     state.tagFilterIds = next;
@@ -1113,6 +1132,16 @@ function clearTagFilter() {
   state.tagFilterIds = [];
   saveTagFilter();
   renderAll({ resetScroll: false, patch: true });
+}
+
+function focusBlockedTag() {
+  if (!Object.keys(state.blocks || {}).length) { toast('还没有屏蔽媒体', { type: 'error' }); return; }
+  state.tagFilterIds = [BLOCK_TAG_ID];
+  state.tagFilterMode = 'or';
+  saveTagFilter();
+  if (els.tagsDialog && els.tagsDialog.open) els.tagsDialog.close();
+  renderAll({ resetScroll: true, patch: true });
+  toast('只显示已屏蔽媒体');
 }
 
 function openTagFilterSidebar() {
@@ -1585,7 +1614,7 @@ function buildEntries(options = {}) {
   }
   const type = state.type;
   const query = String(options.query !== undefined ? options.query : state.query).toLowerCase();
-  const showBlocked = !!state.settings.showBlocked;
+  const showBlocked = blockedVisible();
   const likedOnly = type === 'favorite';
   if (!options.ruleOnly && state.semantic.active) {
     const entries = [];
@@ -2073,8 +2102,7 @@ function renderTagFilter() {
   const modeLabel = state.tagFilterMode === 'and' ? '交集' : '并集';
   let label = '全部标签';
   if (selected.length === 1) {
-    const tag = state.tags.find((item) => item.id === selected[0]);
-    label = tag ? tag.name : '1 个标签';
+    label = tagNameById(selected[0]);
   } else if (selected.length > 1) {
     label = selected.length + ' 个标签 · ' + modeLabel;
   }
@@ -2095,8 +2123,8 @@ function renderTagFilter() {
   }
   if (!els.tagFilterChips) return;
   els.tagFilterChips.replaceChildren();
-  for (const tag of state.tags) {
-    const button = el('button', 'tag-filter-chip' + (chosen.has(tag.id) ? ' on' : ''));
+  for (const tag of tagFilterChoices()) {
+    const button = el('button', 'tag-filter-chip' + (chosen.has(tag.id) ? ' on' : '') + (tag.system ? ' is-system' : ''));
     button.type = 'button';
     button.dataset.tagId = tag.id;
     button.style.setProperty('--tag-color', tag.color || TAG_COLORS[0]);
@@ -2196,6 +2224,24 @@ function renderTagDock(entry, expanded = tagDockExpanded) {
   const unassigned = state.tags.filter((tag) => !assignedIds.has(tag.id));
   const visible = expanded || !assigned.length ? assigned.concat(unassigned) : assigned;
   tagPopoverList.replaceChildren();
+  const items = entry.items || [];
+  const blockedCount = items.filter((item) => !!state.blocks[item.id]).length;
+  const allBlocked = items.length > 0 && blockedCount === items.length;
+  const blockRow = el('button', 'tag-dock-row is-system ' + (allBlocked ? 'manual' : blockedCount ? 'weak' : 'none'));
+  blockRow.type = 'button';
+  blockRow.style.setProperty('--tag-color', BLOCK_TAG.color);
+  const blockDot = el('span', 'tag-dot' + (allBlocked ? '' : ' weak'));
+  blockDot.style.setProperty('--tag-color', BLOCK_TAG.color);
+  blockRow.append(blockDot, el('span', 'tag-dock-name', BLOCK_TAG.name));
+  blockRow.title = allBlocked
+    ? '点击取消屏蔽' + (items.length > 1 ? '整组' : '')
+    : blockedCount ? '部分已屏蔽，点击屏蔽整组' : '点击屏蔽' + (items.length > 1 ? '整组' : '');
+  blockRow.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setBlockForItems(items, !allBlocked);
+  });
+  tagPopoverList.append(blockRow);
   if (!state.tags.length) {
     if (expanded) appendTagDockAdd(entry);
     else tagPopoverList.append(el('span', 'tag-dock-empty', '还没有标签'));
@@ -2474,6 +2520,21 @@ function renderTagColors() {
 function renderTagList() {
   if (!els.tagList) return;
   els.tagList.replaceChildren();
+  const blockedCount = Object.keys(state.blocks || {}).length;
+  const systemRow = el('div', 'tag-row is-system');
+  systemRow.style.setProperty('--tag-color', BLOCK_TAG.color);
+  systemRow.append(el('span', 'tag-row-dot'));
+  systemRow.append(el('span', 'tag-row-name', BLOCK_TAG.name));
+  systemRow.append(el('span', 'tag-row-count', blockedCount + ' 项 · 系统标签'));
+  const systemActions = el('div', 'tag-row-actions');
+  const only = el('button', 'tag-mini system-filter', '只看');
+  only.type = 'button';
+  only.dataset.tagSystemFilter = 'blocked';
+  only.disabled = !blockedCount;
+  only.title = blockedCount ? '只显示已屏蔽媒体' : '还没有屏蔽媒体';
+  systemActions.append(only);
+  systemRow.append(systemActions);
+  els.tagList.append(systemRow);
   if (!state.tags.length) {
     els.tagList.append(el('p', 'hint', '还没有标签。先创建一个，再在卡片悬停面板或播放页里给媒体打标。'));
     return;
@@ -3187,14 +3248,14 @@ function aiResultMeta(item, row) {
 
 function aiRowVisible(row) {
   const item = row && state.itemMap.get(row.id);
-  return !!item && (state.settings.showBlocked || !state.blocks[item.id]);
+  return !!item && (blockedVisible() || !state.blocks[item.id]);
 }
 
 function renderAiResults(container, rows, options = {}) {
   if (!container) return;
   container.replaceChildren();
   if (options.title) container.append(el('p', 'hint ai-result-title', options.title));
-  const entries = (rows || []).map((row) => ({ row, item: state.itemMap.get(row.id) })).filter((entry) => entry.item && (state.settings.showBlocked || !state.blocks[entry.item.id]));
+  const entries = (rows || []).map((row) => ({ row, item: state.itemMap.get(row.id) })).filter((entry) => entry.item && (blockedVisible() || !state.blocks[entry.item.id]));
   if (!entries.length) {
     container.append(el('p', 'hint', options.empty || '没有找到匹配的媒体'));
     return;
@@ -3529,7 +3590,7 @@ async function openAiMap() {
 }
 
 function renderAiMap(data) {
-  const points = (data.points || []).filter((point) => state.itemMap.has(point.id) && (state.settings.showBlocked || !state.blocks[point.id]));
+  const points = (data.points || []).filter((point) => state.itemMap.has(point.id) && (blockedVisible() || !state.blocks[point.id]));
   state.aiMapData = { ...data, points };
   state.aiMapSelected = null;
   const counts = new Map();
@@ -4485,7 +4546,7 @@ function shufflePlay() {
 
 function buildRandomPlaylist() {
   const random = state.settings.random;
-  const showBlocked = !!state.settings.showBlocked;
+  const showBlocked = blockedVisible();
   let pool = (state.library.items || []).filter((item) => showBlocked || !state.blocks[item.id]);
   if (random.type === 'image' || random.type === 'video') pool = pool.filter((item) => item.kind === random.type);
   if (random.likedOnly) {
@@ -4605,7 +4666,7 @@ async function setSetting(path, value, options = {}) {
   if (path === 'showBlocked') {
     els.settingShowBlocked.checked = !!value;
     els.showBlockedBtn.classList.toggle('active', !!value);
-    els.showBlockedBtn.title = value ? '隐藏屏蔽媒体' : '显示屏蔽媒体';
+    els.showBlockedBtn.title = value ? '隐藏已屏蔽媒体' : '显示已屏蔽媒体';
     player.showBlocked = !!value;
     if (!value) pruneBlockedFromPlayer();
   }
@@ -4698,14 +4759,49 @@ function updateCardMarks() {
 }
 
 function pruneBlockedFromPlayer() {
-  if (!player.isOpen || state.settings.showBlocked) return;
-  const remaining = player.items.filter((candidate) => !state.blocks[candidate.id]);
+  if (!player.isOpen) return;
+  const onlyBlocked = activeTagFilterIds().includes(BLOCK_TAG_ID);
+  if (!onlyBlocked && state.settings.showBlocked) return;
+  const remaining = player.items.filter((candidate) => onlyBlocked ? !!state.blocks[candidate.id] : !state.blocks[candidate.id]);
   if (remaining.length === player.items.length) return;
   if (!remaining.length) { player.close('blocked'); return; }
   const currentId = player.item && player.item.id;
   const currentPos = remaining.findIndex((candidate) => candidate.id === currentId);
   const nextPos = currentPos >= 0 ? currentPos : Math.min(player.index, remaining.length - 1);
   player.setPlaylist(remaining, nextPos, player.source);
+}
+
+async function setBlockForItems(items, value) {
+  const ids = [...new Set((items || []).map((item) => item && item.id).filter(Boolean))];
+  if (!ids.length) return;
+  const before = new Map(ids.map((id) => [id, state.blocks[id]]));
+  for (const id of ids) {
+    const item = items.find((candidate) => candidate && candidate.id === id);
+    if (value) state.blocks[id] = { at: Date.now(), path: item ? item.path : '' };
+    else delete state.blocks[id];
+  }
+  player.blocks = state.blocks;
+  player.refreshFlags();
+  pruneBlockedFromPlayer();
+  if (tagPopover && !tagPopover.hidden) closeTagPopover(0);
+  renderAll({ resetScroll: false, patch: true });
+  updateStatus();
+  if (els.tagsDialog && els.tagsDialog.open) renderTagList();
+  try {
+    await api('/api/block', { body: { ids, value } });
+    toast(value ? '已屏蔽 ' + ids.length + ' 项' : '已取消屏蔽 ' + ids.length + ' 项', { icon: value ? 'eye-off' : 'eye' });
+  } catch (err) {
+    for (const id of ids) {
+      if (before.get(id)) state.blocks[id] = before.get(id);
+      else delete state.blocks[id];
+    }
+    player.blocks = state.blocks;
+    player.refreshFlags();
+    renderAll({ resetScroll: false, patch: true });
+    updateStatus();
+    if (tagPopoverEntry) renderTagDock(tagPopoverEntry, tagDockExpanded);
+    toast(err.message || '操作失败', { type: 'error' });
+  }
 }
 
 async function toggleBlock(item) {
@@ -4715,7 +4811,7 @@ async function toggleBlock(item) {
   else state.blocks[item.id] = { at: Date.now(), path: item.path };
   player.blocks = state.blocks;
   player.refreshFlags();
-  if (!wasBlocked) pruneBlockedFromPlayer();
+  pruneBlockedFromPlayer();
   renderAll({ resetScroll: false, patch: true });
   updateStatus();
   try {

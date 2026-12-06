@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.18.0';
+const VERSION = '0.18.1';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -3301,12 +3301,16 @@ async function handleApi(req, res, pathname, url) {
   }
   if (pathname === '/api/block' && method === 'POST') {
     const body = await readJsonBody(req);
-    if (!body.id) return sendJson(res, 400, { error: '缺少 id' });
-    if (body.value) state.blocks[body.id] = { at: nowMs(), path: itemById.get(body.id)?.path || '' };
-    else delete state.blocks[body.id];
+    const ids = [...new Set((Array.isArray(body.ids) ? body.ids : [body.id]).map((id) => String(id || '')).filter(Boolean))];
+    if (!ids.length) return sendJson(res, 400, { error: '缺少 id' });
+    const value = !!body.value;
+    for (const id of ids) {
+      if (value) state.blocks[id] = { at: nowMs(), path: itemById.get(id)?.path || '' };
+      else delete state.blocks[id];
+    }
     await saveState();
     if (currentLibrary) currentLibrary.stats = computeStats(currentLibrary.items, currentLibrary.stacks);
-    return sendJson(res, 200, { ok: true, blocked: !!body.value });
+    return sendJson(res, 200, { ok: true, blocked: value, ids, count: ids.length });
   }
   if (pathname === '/api/stats' && method === 'POST') {
     const body = await readJsonBody(req);

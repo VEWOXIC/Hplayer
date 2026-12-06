@@ -2320,6 +2320,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   background: color-mix(in srgb, var(--tag-color) 14%, transparent);
 }
 .tag-filter-chip.on .tag-dot { background: var(--tag-color); }
+.tag-filter-chip.is-system { border-style: dashed; }
+.tag-filter-chip.is-system.on { border-style: solid; }
 
 /* edge handles summon the management sidebars */
 .dock-handle {
@@ -2432,6 +2434,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .tag-dock-row.tag-dock-add { color: rgba(240, 244, 255, 0.58); }
 .tag-dock-row.tag-dock-add:hover { color: #fff; }
 .tag-dock-row.tag-dock-add .icon { width: 11px; height: 11px; flex: none; opacity: 0.8; }
+.tag-dock-row.is-system { margin-bottom: 3px; padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.09); border-radius: 7px 7px 3px 3px; }
+.tag-dock-row.is-system .tag-dock-name { font-weight: 600; }
 .tag-dock-input {
   width: calc(100% - 8px);
   margin: 3px 4px;
@@ -2507,6 +2511,10 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .tag-row-actions { display: flex; gap: 3px; }
 .tag-row-actions .icon-btn { width: 25px; height: 25px; border-color: transparent; background: transparent; color: var(--faint); }
 .tag-row-actions .icon-btn:hover { color: var(--text); background: rgba(255,255,255,0.07); }
+.tag-row.is-system { background: color-mix(in srgb, #ef5b72 7%, transparent); border-color: color-mix(in srgb, #ef5b72 20%, transparent); }
+.tag-row.is-system .tag-row-name { font-weight: 600; }
+.tag-mini.system-filter { color: #ef8b9c; border-color: color-mix(in srgb, #ef5b72 30%, transparent); }
+.tag-mini.system-filter:hover { color: #ffb3bf; border-color: color-mix(in srgb, #ef5b72 55%, transparent); }
 .tag-auto { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .tag-auto-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .tag-auto-head strong { display: block; font-size: 11px; color: var(--text-2); }

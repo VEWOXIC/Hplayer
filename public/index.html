@@ -97,7 +97,7 @@
           <svg class="icon"><use href="#i-lock"></use></svg>
           <span class="toggle-dot"></span>
         </button>
-        <button id="showBlockedBtn" class="icon-btn toggle-btn" title="显示屏蔽媒体">
+        <button id="showBlockedBtn" class="icon-btn toggle-btn" title="显示已屏蔽媒体">
           <svg class="icon"><use href="#i-eye-off"></use></svg>
           <span class="toggle-dot"></span>
         </button>
@@ -210,7 +210,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.18.0</span>
+        <span id="versionLabel" class="version">v0.18.1</span>
       </div>
     </footer>
   </div>
@@ -598,7 +598,8 @@
           </label>
           <label class="field switch-row"><span>监听文件夹变化</span><input id="settingWatchFolder" type="checkbox" class="switch"></label>
           <label class="field switch-row"><span>隐私模式（悬停时才显示）</span><input id="settingPrivacy" type="checkbox" class="switch"></label>
-          <label class="field switch-row"><span>显示屏蔽媒体</span><input id="settingShowBlocked" type="checkbox" class="switch"></label>
+          <label class="field switch-row"><span>显示已屏蔽媒体（系统标签）</span><input id="settingShowBlocked" type="checkbox" class="switch"></label>
+          <p class="hint">「已屏蔽」也是一个系统标签：在标签筛选里只选它，就能只看这些媒体。</p>
           <label class="field switch-row"><span>关闭窗口后留在托盘</span><input id="settingBackgroundMode" type="checkbox" class="switch"></label>
           <p class="hint">后台保留媒体服务和插件入库监听；模型仍会按空闲规则自动释放。</p>
         </section>
