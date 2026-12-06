@@ -438,6 +438,6 @@ HolyPlayer.exe 是本地编译、未签名的程序。确认文件来自你的 H
 
 ## 版本
 
-当前版本 **v0.16.1**。
+当前版本 **v0.16.2**。
 
 核心功能不依赖任何 npm 包，也没有前端构建步骤。界面是原生 HTML / CSS / JavaScript；独立窗口由 WinForms + WebView2 承载，Node 运行时随包提供。MCP 服务同样只使用 Node 内置模块。

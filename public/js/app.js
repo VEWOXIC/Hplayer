@@ -163,6 +163,10 @@ let hoverStage = null;
 let hoverStageCard = null;
 let hoverStageHideTimer = 0;
 let hoverStageExitTimer = 0;
+let hoverStageWatchTimer = 0;
+let tagDockWatchTimer = 0;
+let suppressHoverPreview = false;
+let hoverSuppressArmed = false;
 let cardDetail = null;
 let cardDetailEntry = null;
 
@@ -226,7 +230,7 @@ function pathToObject(path, value) {
 
 function cacheEls() {
   [
-    'welcome', 'emptyState', 'emptyTitle', 'emptyText', 'grid', 'gridSentinel', 'loadingMore',
+    'main', 'welcome', 'emptyState', 'emptyTitle', 'emptyText', 'grid', 'gridSentinel', 'loadingMore',
     'welcomePickBtn', 'welcomePathBtn', 'emptyPickBtn', 'emptyRefreshBtn', 'folderBtn', 'folderLabel',
     'searchInput', 'searchAiBtn', 'searchSuggest', 'semanticBar', 'semanticTitle', 'semanticMeta', 'semanticRetryBtn',
     'semanticClearBtn', 'semanticThresholdWrap', 'semanticThreshold', 'semanticThresholdValue', 'emptySemanticClearBtn', 'randomBtn', 'organizeBtn', 'settingsBtn', 'showBlockedBtn', 'privacyBtn',
@@ -468,7 +472,7 @@ function bindUi() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.query = els.searchInput.value.trim();
-      renderAll({ resetScroll: true });
+      renderAll({ resetScroll: true, patch: true });
     }, 160);
   });
   els.searchInput.addEventListener('focus', () => {
@@ -530,7 +534,7 @@ function bindUi() {
     try { localStorage.setItem(SEMANTIC_THRESHOLD_KEY, String(value)); } catch (err) { /* ignore */ }
     recomputeSemanticRows();
     updateSemanticBar();
-    renderAll({ resetScroll: false });
+    renderAll({ resetScroll: false, patch: true });
   });
   document.addEventListener('pointerdown', (event) => {
     if (!searchSuggestState.open) return;
@@ -547,11 +551,11 @@ function bindUi() {
       return;
     }
     state.type = nextType;
-    renderAll({ resetScroll: true });
+    renderAll({ resetScroll: true, patch: true });
   });
   els.sortSelect.addEventListener('change', () => {
     state.sort = els.sortSelect.value;
-    renderAll({ resetScroll: true });
+    renderAll({ resetScroll: true, patch: true });
   });
   els.densityButtons.addEventListener('click', (event) => {
     const button = event.target.closest('[data-size]');
@@ -636,11 +640,24 @@ function bindUi() {
     closeCardDetail();
   });
   window.addEventListener('resize', () => { relayoutFlow(); closeTagPopover(0); });
-  window.addEventListener('scroll', () => {
+  // Only the media wall scrolling should dismiss the floating panels. Listening
+  // on window in capture phase also caught wheel scrolling inside the tag dock,
+  // which closed the dock the user was scrolling.
+  els.main.addEventListener('scroll', () => {
+    suppressHoverUntilPointerMove();
     if (cardDetail && !cardDetail.hidden) closeCardDetail();
     if (hoverStageCard) stopHoverPreview(hoverStageCard);
     closeTagPopover(0);
-  }, true);
+  });
+  window.addEventListener('blur', () => {
+    suppressHoverUntilPointerMove();
+    stopAllHoverPreviews();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    suppressHoverUntilPointerMove();
+    stopAllHoverPreviews();
+  });
 }
 
 function handleGlobalKey(event) {
@@ -745,6 +762,19 @@ function applyServerState(serverState) {
   updateWatchStatus();
 }
 
+function suppressHoverUntilPointerMove() {
+  // Closing a stage or removing the element under a stationary pointer makes the
+  // browser synthesize a fresh mouseenter, which would reopen the preview. Wait
+  // for a real pointer move before allowing hover previews again.
+  suppressHoverPreview = true;
+  if (hoverSuppressArmed) return;
+  hoverSuppressArmed = true;
+  document.addEventListener('pointermove', () => {
+    suppressHoverPreview = false;
+    hoverSuppressArmed = false;
+  }, { once: true, passive: true });
+}
+
 function applyPrivacyMode(value, options = {}) {
   const on = !!value;
   document.documentElement.classList.toggle('privacy-mode', on);
@@ -755,10 +785,17 @@ function applyPrivacyMode(value, options = {}) {
   }
   if (els.settingPrivacy) els.settingPrivacy.checked = on;
   if (on) {
-    $$('.card.previewing').forEach((card) => stopHoverPreview(card));
+    stopAllHoverPreviews();
+    closeTagPopover(0);
+    closeStackPopover(0);
     $$('.card.privacy-revealed').forEach((card) => card.classList.remove('privacy-revealed'));
+    suppressHoverUntilPointerMove();
+  } else {
+    suppressHoverPreview = false;
   }
-  if (!options.silent) renderAll({ resetScroll: false });
+  // Privacy mode is purely a CSS mask. Rebuilding the grid here re-created every
+  // card and replayed its entry animation, which made the toggle feel like a
+  // full page refresh and could strand a hover video that was mid-preview.
 }
 
 function syncSettingsUi() {
@@ -992,20 +1029,20 @@ function toggleTagFilter(id) {
   if (index >= 0) state.tagFilterIds.splice(index, 1);
   else state.tagFilterIds.push(id);
   saveTagFilter();
-  renderAll({ resetScroll: false });
+  renderAll({ resetScroll: false, patch: true });
 }
 
 function setTagFilterMode(mode) {
   state.tagFilterMode = mode === 'and' ? 'and' : 'or';
   saveTagFilter();
-  renderAll({ resetScroll: false });
+  renderAll({ resetScroll: false, patch: true });
 }
 
 function clearTagFilter() {
   if (!state.tagFilterIds.length) return;
   state.tagFilterIds = [];
   saveTagFilter();
-  renderAll({ resetScroll: false });
+  renderAll({ resetScroll: false, patch: true });
 }
 
 function openTagFilterSidebar() {
@@ -1212,7 +1249,7 @@ function applyRuleSearch(value) {
   state.query = text;
   if (state.semantic.active || state.semantic.loading || state.semantic.error) resetSemanticState();
   updateSearchAffordance();
-  renderAll({ resetScroll: true });
+  renderAll({ resetScroll: true, patch: true });
 }
 
 function chooseSearchEntry(entry, query) {
@@ -1285,7 +1322,7 @@ function scheduleSemanticRender() {
   if (semanticRenderTimer) return;
   semanticRenderTimer = setTimeout(() => {
     semanticRenderTimer = 0;
-    if (state.semantic.active) renderAll({ resetScroll: false });
+    if (state.semantic.active) renderAll({ resetScroll: false, patch: true });
   }, 120);
 }
 
@@ -1324,7 +1361,7 @@ function consumeSemanticEvent(event, token) {
     semanticRenderTimer = 0;
     updateSemanticBar();
     updateSearchAffordance();
-    renderAll({ resetScroll: false });
+    renderAll({ resetScroll: false, patch: true });
     return;
   }
   if (event.type === 'error') throw new Error(event.error || '语义搜索失败');
@@ -1451,7 +1488,7 @@ async function runSemanticSearch(query) {
       recomputeSemanticRows();
       updateSemanticBar();
       updateSearchAffordance();
-      renderAll({ resetScroll: false });
+      renderAll({ resetScroll: false, patch: true });
     }
   } catch (err) {
     if (token !== state.semantic.token) return;
@@ -1463,7 +1500,7 @@ async function runSemanticSearch(query) {
     recomputeSemanticRows();
     updateSemanticBar();
     updateSearchAffordance();
-    renderAll({ resetScroll: false });
+    renderAll({ resetScroll: false, patch: true });
     toast(message, { type: 'error' });
   } finally {
     if (semanticStreamController === controller) semanticStreamController = null;
@@ -1577,9 +1614,13 @@ function sortEntries(entries) {
 }
 
 function renderAll(options = {}) {
-  closeStackPopover(0);
+  if (!options.patch) {
+    closeStackPopover(0);
+    closeTagPopover(0);
+  }
   if (!state.library) { buildEntries(); updateStatus(); showWelcome(); return; }
   const scrollTop = els.grid.parentElement ? els.grid.parentElement.scrollTop : 0;
+  const previousRendered = state.rendered || 0;
   buildEntries();
   updateFilters();
   if (options.patch) renderGridPatch();
@@ -1588,6 +1629,7 @@ function renderAll(options = {}) {
   updateStatus();
   const main = document.getElementById('main');
   if (options.resetScroll) main.scrollTop = 0;
+  else if (options.patch && previousRendered && state.rendered < previousRendered * 0.5) main.scrollTop = 0;
   else main.scrollTop = scrollTop;
 }
 
@@ -1699,7 +1741,9 @@ function recordOpen(item) {
 }
 
 function renderGrid() {
-  if (hoverStageCard) collapseHoverPreview(hoverStageCard);
+  stopAllHoverPreviews();
+  closeTagPopover(0);
+  closeStackPopover(0);
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
   if (thumbObserver) thumbObserver.disconnect();
   els.grid.replaceChildren();
@@ -1710,7 +1754,6 @@ function renderGrid() {
   els.grid.style.height = '';
   if (!state.entries.length) return;
   renderMore();
-  setupThumbObserver();
 }
 
 function entryRenderSignature(entry) {
@@ -1739,7 +1782,6 @@ function entryRenderSignature(entry) {
 // thumbnail fade/slide in again, which reads as a full page refresh. Reuse the
 // existing DOM nodes and only replace cards whose entry actually changed.
 function renderGridPatch() {
-  if (hoverStageCard) collapseHoverPreview(hoverStageCard);
   if (cardDetail && !cardDetail.hidden) closeCardDetail();
   els.grid.dataset.size = state.settings.gridSize;
   els.grid.dataset.layout = state.settings.gridLayout === 'flow' ? 'flow' : 'grid';
@@ -1752,14 +1794,21 @@ function renderGridPatch() {
     return;
   }
 
-  const targetCount = Math.min(
-    state.entries.length,
-    Math.max(state.rendered || 0, Math.min(60, state.entries.length))
-  );
   const existing = new Map();
   for (const card of Array.from(els.grid.children)) {
     if (card.dataset && card.dataset.key) existing.set(card.dataset.key, card);
   }
+  // Grouping keeps almost the same list, so preserve how far the user scrolled.
+  // A filter or search reorders/replaces the list; keeping hundreds of old cards
+  // would rebuild them synchronously and freeze the grid. Drop back to the first
+  // screenful when overlap is low.
+  const keepCount = Math.min(state.entries.length, Math.max(state.rendered || 0, 60));
+  let overlap = 0;
+  for (let i = 0; i < keepCount; i += 1) {
+    if (existing.has(state.entries[i].key)) overlap += 1;
+  }
+  const preserveScroll = state.rendered > 0 && overlap / Math.max(1, keepCount) >= 0.5;
+  const targetCount = preserveScroll ? keepCount : Math.min(60, state.entries.length);
 
   const desired = [];
   for (let i = 0; i < targetCount; i += 1) {
@@ -1779,7 +1828,12 @@ function renderGridPatch() {
   // and entry animation are not restarted.
   const desiredByKey = new Map(desired.map((card) => [card.dataset.key, card]));
   for (const child of Array.from(els.grid.children)) {
-    if (desiredByKey.get(child.dataset.key) !== child) child.remove();
+    if (desiredByKey.get(child.dataset.key) === child) continue;
+    if (tagPopoverCard === child) closeTagPopover(0);
+    if (stackPopoverSourceCard === child) closeStackPopover(0);
+    if (hoverStageCard === child) stopAllHoverPreviews();
+    else if (child.classList.contains('previewing')) stopHoverPreview(child);
+    child.remove();
   }
   for (let i = 0; i < desired.length; i += 1) {
     const card = desired[i];
@@ -1798,7 +1852,10 @@ function renderMore() {
   if (!state.entries.length) return;
   if (state.rendered >= state.entries.length) { els.loadingMore.hidden = true; return; }
   const start = state.rendered;
-  const end = Math.min(state.entries.length, start + 60);
+  // The first screenful needs 60 cards; later batches stay smaller so scrolling
+  // does not produce a 100ms+ main-thread task on large libraries.
+  const batch = start === 0 ? 60 : 36;
+  const end = Math.min(state.entries.length, start + batch);
   const fragment = document.createDocumentFragment();
   for (let i = start; i < end; i += 1) {
     fragment.append(createCard(state.entries[i], i));
@@ -2049,7 +2106,7 @@ function refreshTagViews() {
   if (player.isOpen) player.renderTags();
   const previousFilterKey = tagFilterKey();
   renderTagFilter();
-  if (tagFilterKey() !== previousFilterKey) renderAll({ resetScroll: false });
+  if (tagFilterKey() !== previousFilterKey) renderAll({ resetScroll: false, patch: true });
 }
 
 function ensureTagPopover() {
@@ -2214,6 +2271,30 @@ function positionTagDock(anchor = tagPopoverCard, side = tagPopoverSide || 'auto
   tagPopover.style.top = Math.round(top) + 'px';
 }
 
+function clearTagDockWatch() {
+  if (!tagDockWatchTimer) return;
+  clearInterval(tagDockWatchTimer);
+  tagDockWatchTimer = 0;
+}
+
+// The dock opens from a card edge, a stage edge, a stack child, or the player's
+// left edge. Those anchors can be removed or covered while the pointer is on the
+// dock, which leaves a floating dock with no owner. Close it once the pointer is
+// truly away from both anchor and dock.
+function startTagDockWatch() {
+  if (tagDockWatchTimer) return;
+  tagDockWatchTimer = setInterval(() => {
+    if (!tagPopover || tagPopover.hidden) { clearTagDockWatch(); return; }
+    if (tagPopover.matches(':hover') || tagPopover.contains(document.activeElement) || tagDockInputActive) return;
+    const anchor = tagPopoverCard;
+    if (anchor && anchor.isConnected && anchor.matches(':hover')) return;
+    const stackHost = anchor && anchor.closest ? anchor.closest('.stack-popover') : null;
+    if (stackHost && stackHost.matches(':hover')) return;
+    if (tagPopoverCloseTimer) return;
+    scheduleCloseTagPopover(80);
+  }, 260);
+}
+
 function scheduleTagPopover(card, entry) {
   ensureTagPopover();
   clearTimeout(tagPopoverCloseTimer);
@@ -2250,6 +2331,7 @@ function openTagPopoverFor(anchor, entry, options = {}) {
   tagDockInputActive = false;
   renderTagDock(entry, false);
   tagPopover.hidden = false;
+  startTagDockWatch();
   if (options.markCard) anchor.classList.add('tag-dots-out');
   positionTagDock(anchor, tagPopoverSide);
 }
@@ -2269,6 +2351,7 @@ function closeTagPopover(delay = 0) {
   clearTimeout(tagPopoverCloseTimer);
   const stackAnchored = stackTagDockOpen();
   const hide = () => {
+    clearTagDockWatch();
     if (tagPopover) {
       tagPopover.hidden = true;
       if (tagPopover.parentElement !== document.body) document.body.append(tagPopover);
@@ -3616,30 +3699,23 @@ function createCard(entry, index) {
   });
 
   let hoverTimer = 0;
-  const wantsTagDock = (event) => {
-    const rect = card.getBoundingClientRect();
-    const vw = document.documentElement.clientWidth;
+  let hoverRaf = 0;
+  let hoverPointX = 0;
+  let dockOpensLeft = false;
+  let dockWidth = expectedTagDockWidth(entry);
+  const syncDockGeometry = (rect) => {
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    dockWidth = expectedTagDockWidth(entry);
     // The dock flips to the left when there is no room on the right. Mirror the
     // trigger zone with it, otherwise the pointer would have to travel far.
-    const opensLeft = rect.right + expectedTagDockWidth(entry) + 8 > vw - 10;
-    if (opensLeft) return event.clientX <= rect.left + rect.width / 3;
-    return event.clientX >= rect.left + rect.width * (2 / 3);
+    dockOpensLeft = rect.right + dockWidth + 8 > vw - 10;
   };
-  card.addEventListener('mouseenter', (event) => {
-    closeSearchSuggest();
-    if (wantsTagDock(event)) scheduleTagPopover(card, entry);
-    if (isStack) {
-      if (entry.cover && entry.cover.kind === 'image') card.classList.add('privacy-revealed');
-      scheduleStackPopover(card, entry);
-      return;
-    }
-    clearTimeout(hoverTimer);
-    const delay = clamp(Number(state.settings.hoverDelay) || 0, 0, 2000);
-    hoverTimer = setTimeout(() => startHoverPreview(card, entry), delay);
-  });
-  card.addEventListener('mousemove', (event) => {
+  const inTagZone = (x, rect) => (dockOpensLeft
+    ? x <= rect.left + rect.width / 3
+    : x >= rect.left + rect.width * (2 / 3));
+  const handleDockPointer = (x) => {
     if (state.drag) return;
-    if (wantsTagDock(event)) {
+    if (inTagZone(x, card.getBoundingClientRect())) {
       if (!(tagPopoverCard === card && tagPopover && !tagPopover.hidden)) scheduleTagPopover(card, entry);
       return;
     }
@@ -3648,9 +3724,41 @@ function createCard(entry, index) {
     if (tagPopoverCard === card && tagPopover && !tagPopover.hidden && !tagPopover.matches(':hover') && !tagDockInputActive) {
       scheduleCloseTagPopover(60);
     }
+  };
+  card.addEventListener('mouseenter', (event) => {
+    closeSearchSuggest();
+    if (suppressHoverPreview) return;
+    const enterRect = card.getBoundingClientRect();
+    syncDockGeometry(enterRect);
+    if (inTagZone(event.clientX, enterRect)) scheduleTagPopover(card, entry);
+    if (isStack) {
+      if (entry.cover && entry.cover.kind === 'image') card.classList.add('privacy-revealed');
+      scheduleStackPopover(card, entry);
+      return;
+    }
+    clearTimeout(hoverTimer);
+    const delay = clamp(Number(state.settings.hoverDelay) || 0, 0, 2000);
+    hoverTimer = setTimeout(() => {
+      card._hoverTimer = 0;
+      startHoverPreview(card, entry);
+    }, delay);
+    card._hoverTimer = hoverTimer;
+  });
+  card.addEventListener('mousemove', (event) => {
+    if (state.drag) return;
+    hoverPointX = event.clientX;
+    if (hoverRaf) return;
+    hoverRaf = requestAnimationFrame(() => {
+      hoverRaf = 0;
+      if (!card.isConnected) return;
+      handleDockPointer(hoverPointX);
+    });
   });
   card.addEventListener('mouseleave', (event) => {
     clearTimeout(hoverTimer);
+    card._hoverTimer = 0;
+    cancelAnimationFrame(hoverRaf);
+    hoverRaf = 0;
     const toDock = !!(event.relatedTarget && tagPopover && tagPopover.contains(event.relatedTarget));
     const toStage = !!(event.relatedTarget && event.relatedTarget.closest && event.relatedTarget.closest('.hover-stage'));
     if (toStage) {
@@ -3815,6 +3923,7 @@ function expandHoverPreview(card, entry, item = entry.cover) {
   void stage.offsetWidth;
   stage.style.transition = '';
   hoverStageCard = card;
+  startHoverStageWatch();
   card.classList.add('preview-zoomed');
   card.classList.add('privacy-revealed');
   requestAnimationFrame(() => {
@@ -3828,11 +3937,75 @@ function expandHoverPreview(card, entry, item = entry.cover) {
   });
 }
 
+function clearHoverStageWatch() {
+  if (!hoverStageWatchTimer) return;
+  clearInterval(hoverStageWatchTimer);
+  hoverStageWatchTimer = 0;
+}
+
+// Mouseleave is not reliable when the pointer leaves the window, when a dialog
+// opens under the cursor, or when the stage is covered by another layer. Keep a
+// tiny watchdog while a stage is open so a video can never keep playing in the
+// background after the pointer has gone elsewhere.
+function startHoverStageWatch() {
+  if (hoverStageWatchTimer) return;
+  hoverStageWatchTimer = setInterval(() => {
+    if (!hoverStageCard || !hoverStage || hoverStage.hidden) {
+      clearHoverStageWatch();
+      return;
+    }
+    const stageHover = hoverStage.matches(':hover');
+    const cardHover = hoverStageCard.matches(':hover');
+    const dockKeep = !!(tagPopover && !tagPopover.hidden && (tagPopover.matches(':hover') || tagPopover.contains(document.activeElement)));
+    if (stageHover || cardHover || dockKeep) return;
+    clearTimeout(hoverStageExitTimer);
+    stopHoverPreview(hoverStageCard);
+  }, 240);
+}
+
+// Hard reset used before the grid is rebuilt, privacy is toggled, or the player
+// opens. Unlike collapseHoverPreview this does not depend on hoverStageCard
+// still pointing at a connected card, so orphan stage media cannot survive.
+function resetHoverStage() {
+  clearTimeout(hoverStageHideTimer);
+  clearTimeout(hoverStageExitTimer);
+  clearHoverStageWatch();
+  const card = hoverStageCard;
+  hoverStageCard = null;
+  if (card) {
+    clearTimeout(card._hoverTimer);
+    card._hoverTimer = 0;
+    clearTimeout(card._zoomTimer);
+    card._zoomTimer = 0;
+    card.classList.remove('preview-zoomed', 'previewing', 'privacy-revealed');
+    const play = card.querySelector('.card-play');
+    if (play) play.classList.remove('playing');
+  }
+  if (!hoverStage) return;
+  for (const video of hoverStage.querySelectorAll('video')) {
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch (err) { /* ignore */ }
+  }
+  hoverStage.hidden = true;
+  hoverStage.classList.remove('open', 'is-muted', 'is-privacy-muted');
+  hoverStage.replaceChildren();
+  hoverStage.style.cssText = '';
+  const hostDialog = hoverStage.parentElement && hoverStage.parentElement.closest ? hoverStage.parentElement.closest('dialog') : null;
+  if (hostDialog) hostDialog.classList.remove('has-hover-stage');
+}
+
+function stopAllHoverPreviews() {
+  for (const card of $$('.card.previewing, .stack-item.previewing, .card.preview-zoomed, .stack-item.preview-zoomed')) {
+    stopHoverPreview(card);
+  }
+  resetHoverStage();
+}
+
 function collapseHoverPreview(card) {
   if (!hoverStage || hoverStageCard !== card) return;
   const stage = hoverStage;
   if (tagPopoverContext === 'stage' && tagPopoverCard && stage.contains(tagPopoverCard)) closeTagPopover(0);
   hoverStageCard = null;
+  clearHoverStageWatch();
   card.classList.remove('preview-zoomed');
   const media = stage.firstElementChild;
   if (media && media.tagName === 'VIDEO') { try { media.pause(); } catch (err) { /* ignore */ } }
@@ -3918,10 +4091,12 @@ function startHoverPreview(card, entry, item = entry.cover) {
 
 function stopHoverPreview(card) {
   if (!card) return;
+  clearTimeout(card._hoverTimer);
+  card._hoverTimer = 0;
   clearTimeout(card._zoomTimer);
   card._zoomTimer = 0;
   collapseHoverPreview(card);
-  card.classList.remove('previewing', 'privacy-revealed');
+  card.classList.remove('preview-zoomed', 'previewing', 'privacy-revealed');
   const play = card.querySelector('.card-play');
   if (play) play.classList.remove('playing');
   const preview = card._preview;
@@ -4023,6 +4198,10 @@ function openCardDetail(card, entry) {
 function openEntry(entry) {
   if (!entry) return;
   closeStackPopover(0);
+  closeTagPopover(0);
+  // Opening the player while a stage is still on screen used to leave the
+  // stage video playing behind the player. Tear every page preview down first.
+  stopAllHoverPreviews();
   if (entry.type === 'stack') {
     recordOpen(entry.cover);
     player.open(entry.items, 0, { source: '分组 · ' + entry.name });
@@ -4158,12 +4337,23 @@ async function setSetting(path, value, options = {}) {
     els.grid.dataset.size = value;
     els.settingGridSize.value = value;
     $$('#densityButtons [data-size]').forEach((button) => button.classList.toggle('active', button.getAttribute('data-size') === value));
+    if (els.grid.dataset.layout === 'flow') layoutFlowGrid();
   }
   if (path === 'gridLayout') {
     const layout = value === 'flow' ? 'flow' : 'grid';
     els.grid.dataset.layout = layout;
     if (els.settingGridLayout) els.settingGridLayout.value = layout;
     $$('#layoutButtons [data-layout]').forEach((button) => button.classList.toggle('active', button.getAttribute('data-layout') === layout));
+    // Flow mode positions cards inline; clear those before handing layout back
+    // to CSS grid, otherwise the cards keep their old absolute coordinates.
+    for (const card of $$('.card', els.grid)) {
+      card.style.width = '';
+      card.style.height = '';
+      card.style.left = '';
+      card.style.top = '';
+    }
+    els.grid.style.height = '';
+    if (layout === 'flow') layoutFlowGrid();
   }
   if (path === 'privacyMode') {
     applyPrivacyMode(!!value);
@@ -4191,7 +4381,7 @@ async function setSetting(path, value, options = {}) {
     els.randomStrengthValue.textContent = Math.round(Number(value) * 100) + '%';
   }
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
-  if (path === 'showBlocked' || path === 'gridSize' || path === 'gridLayout') renderAll({ resetScroll: false });
+  if (path === 'showBlocked') renderAll({ resetScroll: false, patch: true });
   if (path === 'watchFolder') updateWatchStatus();
   if (!options.quiet) updateStatus();
   queueSettingsSave(path, value);
@@ -4224,7 +4414,7 @@ async function toggleLike(item) {
   player.refreshFlags();
   updateCardMarks();
   updateStatus();
-  if (state.type === 'favorite') renderAll({ resetScroll: false });
+  if (state.type === 'favorite') renderAll({ resetScroll: false, patch: true });
   try {
     await api('/api/like', { body: { id: item.id, value: !wasLiked } });
     toast(wasLiked ? '已取消喜欢' : '已喜欢', { icon: 'heart' });
@@ -4281,7 +4471,7 @@ async function toggleBlock(item) {
   player.blocks = state.blocks;
   player.refreshFlags();
   if (!wasBlocked) pruneBlockedFromPlayer();
-  renderAll({ resetScroll: false });
+  renderAll({ resetScroll: false, patch: true });
   updateStatus();
   try {
     await api('/api/block', { body: { id: item.id, value: !wasBlocked } });
@@ -4291,7 +4481,7 @@ async function toggleBlock(item) {
     else delete state.blocks[item.id];
     player.blocks = state.blocks;
     player.refreshFlags();
-    renderAll({ resetScroll: false });
+    renderAll({ resetScroll: false, patch: true });
     updateStatus();
     toast(err.message || '操作失败', { type: 'error' });
   }
