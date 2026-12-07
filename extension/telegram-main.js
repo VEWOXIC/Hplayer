@@ -51,7 +51,7 @@
   }
 
   function findViewer() {
-    const selectors = ['#MediaViewer', '.media-viewer-whole', '.MediaViewer', '.media-viewer-movers', '.MediaViewerSlide--active'];
+    const selectors = ['#MediaViewer', '.media-viewer-whole', '.MediaViewer', '.media-viewer-container', '.media-viewer-content', '.media-viewer-movers', '.MediaViewerSlide--active', '.MediaViewerSlide', '.media-viewer', '[class*="MediaViewer"]', '[class*="media-viewer"]'];
     for (const selector of selectors) {
       const nodes = document.querySelectorAll(selector);
       for (const node of nodes) {
@@ -121,7 +121,8 @@
     for (const video of root.querySelectorAll('video')) {
       if (requireVisible && !isVisible(video)) continue;
       if (kindHint === 'image') continue;
-      const src = video.currentSrc || video.src;
+      const source = video.querySelector('source');
+      const src = video.currentSrc || video.src || (source ? source.src : '');
       if (src && video.parentElement) videoParents.add(video.parentElement);
       push(src, 'video', video.videoWidth, video.videoHeight);
     }
@@ -150,6 +151,19 @@
       out.push({ mid, node });
     }
     return out.slice(-MAX_MESSAGES);
+  }
+
+  function fallbackBubbles() {
+    const selectors = ['.bubble', '.message', '.Message', '.ChatMessage'];
+    const nodes = [];
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        if (!isVisible(node)) continue;
+        if (nodes.some((picked) => picked.contains(node))) continue;
+        nodes.push(node);
+      }
+    }
+    return nodes.slice(-MAX_MESSAGES);
   }
 
   function nameFor(chat, mid, index, ext) {
@@ -183,6 +197,35 @@
         files: items.map((item, index) => Object.assign(item, { name: nameFor(chat, message.mid, index, item.ext) }))
       });
       if (groups.length >= MAX_MESSAGES || seen.size >= MAX_FILES) break;
+    }
+    if (groups.length) return { chat, viewer: false, groups };
+    const bubbles = fallbackBubbles();
+    bubbles.forEach((node, index) => {
+      if (seen.size >= MAX_FILES || groups.length >= MAX_MESSAGES) return;
+      const items = collectFrom(node, false, seen);
+      if (!items.length) return;
+      const rawMid = node.getAttribute('data-mid') || (node.closest('[data-mid]') ? node.closest('[data-mid]').getAttribute('data-mid') : '');
+      const mid = rawMid || ('msg' + (index + 1));
+      groups.push({
+        title: chat + ' · ' + mid,
+        mid,
+        files: items.map((item, itemIndex) => Object.assign(item, { name: nameFor(chat, mid, itemIndex, item.ext) }))
+      });
+    });
+    if (!groups.length) {
+      const areas = Array.from(document.querySelectorAll('.chat-container, #column-center, .bubbles, .chat, .Chat'));
+      areas.push(document.body);
+      for (const area of areas) {
+        const items = collectFrom(area, true, seen);
+        if (!items.length) continue;
+        const mid = 'current';
+        groups.push({
+          title: chat + ' · 当前画面',
+          mid,
+          files: items.map((item, index) => Object.assign(item, { name: nameFor(chat, mid, index, item.ext) }))
+        });
+        break;
+      }
     }
     return { chat, viewer: false, groups };
   }

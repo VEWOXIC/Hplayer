@@ -26,18 +26,19 @@
 
   const root = document.createElement('div');
   root.id = 'hplayer-grab-root';
+  root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
   const shadow = root.attachShadow({ mode: 'open' });
   shadow.innerHTML = [
     '<style>',
     ':host { all: initial; }',
-    '.wrap { position: fixed; right: 18px; bottom: 18px; z-index: 2147483647; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }',
+    '.wrap { position: fixed; right: 18px; bottom: 18px; z-index: 2147483647; pointer-events: auto; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }',
     '.panel { display: none; max-width: 300px; margin-bottom: 10px; padding: 12px 14px; border-radius: 12px; background: #11141c; color: #e8ebf5; font-size: 12px; line-height: 1.6; box-shadow: 0 12px 30px rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.12); white-space: pre-line; word-break: break-word; }',
     '.panel.show { display: block; }',
     '.panel.error { border-color: rgba(255,107,107,.65); color: #ffb4b4; }',
     '.btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 0; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #6f86ff, #8f6bff); box-shadow: 0 8px 24px rgba(111,134,255,.4); }',
     '.btn:disabled { opacity: .6; cursor: default; }',
     '.dot { width: 7px; height: 7px; border-radius: 50%; background: #7dffa1; }',
-    '.picker { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.68); backdrop-filter: blur(10px); }',
+    '.picker { position: fixed; inset: 0; z-index: 2147483647; pointer-events: auto; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.68); backdrop-filter: blur(10px); }',
     '.picker[hidden] { display: none; }',
     '.picker-card { width: min(720px, 100%); max-height: min(760px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
     '.picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 12px; }',
@@ -260,6 +261,7 @@
   }
 
   function pickerOpen(groups, options) {
+    syncGrabRoot();
     return new Promise((resolve, reject) => {
       const clean = pickerCleanGroups(groups);
       if (!clean.length) {
@@ -615,10 +617,15 @@
     show('正在读取当前 Telegram 页面的媒体…');
     try {
       if (!(await ensureMain())) throw new Error('无法连接页面脚本，请刷新 web.telegram.org 后重试');
-      const result = await requestCandidates();
-      const groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
+      let result = await requestCandidates();
+      let groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
       if (!groups.length) {
-        throw new Error('没有找到可导入的图片或视频。先点开一条消息的媒体查看器，或滚动到含媒体的消息再试。');
+        await new Promise((resolve) => setTimeout(resolve, 420));
+        result = await requestCandidates();
+        groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
+      }
+      if (!groups.length) {
+        throw new Error('当前页面没有找到已经加载的图片或视频。\n如果是视频消息，请先点开视频让它开始加载；如果是图片，请打开图片查看器后再点「选择当前媒体」。');
       }
       const total = groups.reduce((sum, group) => sum + group.files.length, 0);
       if (total > 40) throw new Error('一次最多导入 40 个媒体，请先只保留当前查看器里的媒体');
@@ -718,5 +725,32 @@
     return false;
   });
 
-  document.documentElement.appendChild(root);
+  function visibleViewerHost() {
+    const selectors = ['#MediaViewer', '.media-viewer-whole', '.MediaViewer', '.media-viewer-container', '.media-viewer-movers', '.MediaViewerSlide--active', '.media-viewer-content', '.media-viewer', '[class*="MediaViewer"]', '[class*="media-viewer"]'];
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        const rect = node.getBoundingClientRect();
+        const style = window.getComputedStyle(node);
+        if (rect.width > 50 && rect.height > 50 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0) return node;
+      }
+    }
+    return null;
+  }
+
+  function syncGrabRoot() {
+    const parent = visibleViewerHost() || document.documentElement;
+    if (root.parentElement !== parent) parent.appendChild(root);
+  }
+
+  syncGrabRoot();
+  let syncRootTimer = 0;
+  const rootObserver = new MutationObserver(() => {
+    if (syncRootTimer) return;
+    syncRootTimer = setTimeout(() => {
+      syncRootTimer = 0;
+      syncGrabRoot();
+    }, 60);
+  });
+  rootObserver.observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(syncGrabRoot, 1200);
 })();
