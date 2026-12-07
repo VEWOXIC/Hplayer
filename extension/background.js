@@ -98,11 +98,7 @@ async function runImport(message) {
     .slice(0, 20);
   if (!urls.length) throw new Error('没有可导入的链接');
   const server = await findServer();
-  const sources = await getSources(server.base);
-  const enabled = sources.filter((source) => source.enabled);
-  if (!enabled.length) throw new Error('HolyPlayer 里还没有启用的媒体源');
-  const wanted = message.sourceId || (await chrome.storage.local.get(['importSourceId'])).importSourceId;
-  const source = enabled.find((item) => item.id === wanted) || enabled[0];
+  const { source } = await pickSource(message.sourceId, server);
   let token = message.gofileToken || '';
   if (!token && urls.some((url) => /gofile\.io/i.test(url)) && message.tabId) {
     token = await readGofileToken(message.tabId);
@@ -134,20 +130,97 @@ async function runImport(message) {
   };
 }
 
-async function pickSource() {
-  const server = await findServer();
+async function pickSource(requested, existingServer) {
+  const server = existingServer || await findServer();
   const sources = await getSources(server.base);
   const enabled = sources.filter((source) => source.enabled);
   if (!enabled.length) throw new Error('HolyPlayer 里还没有启用的媒体源');
   const stored = await chrome.storage.local.get(['importSourceId']);
-  const source = enabled.find((item) => item.id === stored.importSourceId) || enabled[0];
+  const source = enabled.find((item) => item.id === requested)
+    || enabled.find((item) => item.id === stored.importSourceId)
+    || enabled[0];
   return { server, source };
+}
+
+function normalizeImportGroups(groups) {
+  const out = [];
+  for (const group of Array.isArray(groups) ? groups : []) {
+    const files = [];
+    for (const file of Array.isArray(group && group.files) ? group.files : []) {
+      const url = String((file && (file.url || file.src)) || '').trim();
+      if (!/^https?:\/\//i.test(url)) continue;
+      files.push({
+        url,
+        name: String(file.name || 'media'),
+        size: Number(file.size) || 0,
+        type: String(file.type || '')
+      });
+    }
+    if (!files.length) continue;
+    out.push({
+      title: String(group.title || 'Telegram'),
+      kind: String(group.kind || 'telegram'),
+      pageUrl: String(group.pageUrl || ''),
+      files
+    });
+  }
+  return out;
+}
+
+async function resolveImportOnly(message) {
+  const urls = (Array.isArray(message.urls) ? message.urls : [message.url])
+    .filter((url) => typeof url === 'string' && /^https?:\/\//i.test(url.trim()))
+    .map((url) => url.trim())
+    .slice(0, 20);
+  if (!urls.length) throw new Error('没有可解析的链接');
+  const server = await findServer();
+  const { source } = await pickSource(message.sourceId, server);
+  const resolved = await fetchJson(server.base + '/api/import/resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ urls, gofileToken: message.gofileToken || undefined })
+  }, 45000);
+  const groups = normalizeImportGroups(resolved.groups);
+  if (!groups.length) throw new Error('没有解析到可下载的媒体');
+  return {
+    ok: true,
+    base: server.base,
+    source: { id: source.id, name: source.name, path: source.path },
+    groups,
+    fileCount: groups.reduce((sum, group) => sum + group.files.length, 0)
+  };
+}
+
+async function importSelectedGroups(message) {
+  const groups = normalizeImportGroups(message.groups);
+  if (!groups.length) throw new Error('请至少选择一个媒体');
+  if (groups.reduce((sum, group) => sum + group.files.length, 0) > 40) {
+    throw new Error('一次最多导入 40 个媒体');
+  }
+  const { server, source } = await pickSource(message.sourceId);
+  const started = await fetchJson(server.base + '/api/import/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      groups,
+      sourceId: source.id,
+      stack: message.stack !== false
+    })
+  }, 20000);
+  await chrome.storage.local.set({ importSourceId: source.id, lastImportAt: Date.now() });
+  return {
+    ok: true,
+    base: server.base,
+    source: { id: source.id, name: source.name, path: source.path },
+    fileCount: groups.reduce((sum, group) => sum + group.files.length, 0),
+    job: started.job
+  };
 }
 
 async function beginTelegramUpload(message) {
   const groups = Array.isArray(message.groups) ? message.groups : [];
   if (!groups.length) throw new Error('没有要上传的媒体');
-  const { server, source } = await pickSource();
+  const { server, source } = await pickSource(message.sourceId);
   const data = await fetchJson(server.base + '/api/import/upload/begin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -264,6 +337,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     chrome.tabs.sendMessage(tabId, { type: 'hplayer-collect-current', stack: message.stack !== false })
       .then((result) => sendResponse(result || { ok: false, error: '页面没有响应' }))
       .catch((err) => sendResponse({ ok: false, error: '无法在当前页面收集媒体，请刷新页面后重试（' + (err.message || err) + '）' }));
+    return true;
+  }
+  if (message.type === 'telegram-resolve') {
+    const tabId = message.tabId || (sender.tab ? sender.tab.id : 0);
+    resolveImportOnly({ ...message, tabId })
+      .then((result) => sendResponse(result))
+      .catch((err) => {
+        cachedServer = null;
+        sendResponse({ ok: false, error: err.message || '解析失败' });
+      });
+    return true;
+  }
+  if (message.type === 'telegram-import-selected') {
+    importSelectedGroups(message)
+      .then((result) => sendResponse(result))
+      .catch((err) => {
+        cachedServer = null;
+        sendResponse({ ok: false, error: err.message || '导入失败' });
+      });
     return true;
   }
   if (message.type === 'grab') {

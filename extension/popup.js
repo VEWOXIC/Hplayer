@@ -108,8 +108,8 @@ async function init() {
   els.sendBtn.textContent = pageInfo.type === 'gofile' ? '收集 Gofile 目录'
     : pageInfo.type === 'twiclip' ? '收集 Twiclip 视频'
       : pageInfo.type === 'tweet' ? '收集推文媒体'
-        : pageInfo.type === 'telegram' ? '导入 Telegram 媒体'
-          : pageInfo.type === 'telegram-web' ? '收集当前媒体' : '发送当前页面';
+        : pageInfo.type === 'telegram' ? '选择 Telegram 媒体'
+          : pageInfo.type === 'telegram-web' ? '选择当前媒体' : '发送当前页面';
   const stored = await chrome.storage.local.get(['stackDefault']);
   els.stackCheck.checked = stored.stackDefault !== false;
   try { await loadServer(); }
@@ -139,14 +139,19 @@ els.sendBtn.addEventListener('click', async () => {
   els.sendBtn.textContent = '发送中…';
   setResult('正在解析，Gofile 目录和 Telegram 频道可能需要几秒…');
   try {
-    if (pageInfo.type === 'telegram-web') {
-      const response = await chrome.runtime.sendMessage({ type: 'telegram-collect', tabId: tab ? tab.id : 0, stack });
-      if (!response || !response.ok) throw new Error(response && response.error ? response.error : '收集失败');
+    if (pageInfo.type === 'telegram' || pageInfo.type === 'telegram-web') {
+      if (!tab || !tab.id) throw new Error('无法定位当前标签页');
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        type: 'hplayer-open-telegram-picker',
+        sourceId,
+        stack
+      });
+      if (!response || !response.ok) throw new Error(response && response.error ? response.error : '无法打开媒体选择器');
       const sourceName = els.sourceSelect.selectedOptions[0]
         ? els.sourceSelect.selectedOptions[0].textContent.split(' · ')[0]
         : '目标源';
       setResult(response.started
-        ? '已开始读取当前 Telegram 页面里的媒体。进度和结果会显示在页面右下角，完成后自动写入「' + sourceName + '」。'
+        ? '已在页面上打开媒体选择器。勾选具体视频或某条消息里的多个视频，再点「导入选中」写入「' + sourceName + '」。'
         : (response.error || '页面正在读取媒体，请稍候…'));
       return;
     }

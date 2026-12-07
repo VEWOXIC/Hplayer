@@ -37,8 +37,54 @@
     '.btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 0; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #6f86ff, #8f6bff); box-shadow: 0 8px 24px rgba(111,134,255,.4); }',
     '.btn:disabled { opacity: .6; cursor: default; }',
     '.dot { width: 7px; height: 7px; border-radius: 50%; background: #7dffa1; }',
+    '.picker { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.68); backdrop-filter: blur(10px); }',
+    '.picker[hidden] { display: none; }',
+    '.picker-card { width: min(720px, 100%); max-height: min(760px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
+    '.picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 12px; }',
+    '.picker-head strong { display: block; font-size: 16px; letter-spacing: .01em; }',
+    '.picker-sub { margin: 5px 0 0; color: #98a3bb; font-size: 12px; line-height: 1.55; }',
+    '.picker-x { width: 30px; height: 30px; border: 0; border-radius: 50%; background: rgba(255,255,255,.08); color: #cfd6e8; font-size: 20px; line-height: 1; cursor: pointer; }',
+    '.picker-x:hover { background: rgba(255,255,255,.16); }',
+    '.picker-source { margin: 0 20px 8px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.04); color: #aab5cc; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.picker-source:empty { display: none; }',
+    '.picker-tools { display: flex; align-items: center; gap: 12px; padding: 0 20px 10px; color: #b8c2d8; font-size: 12px; }',
+    '.picker-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }',
+    '.picker-check input, .picker-row input, .picker-group input { accent-color: #7f93ff; }',
+    '.picker-link { border: 0; padding: 0; background: transparent; color: #9fb1ff; font-size: 12px; cursor: pointer; }',
+    '.picker-count { margin-left: auto; color: #8c99b3; }',
+    '.picker-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 14px 10px; scrollbar-width: thin; }',
+    '.picker-group { margin: 6px 0 12px; border: 1px solid rgba(255,255,255,.08); border-radius: 12px; overflow: hidden; background: rgba(255,255,255,.025); }',
+    '.picker-group-head { display: flex; align-items: center; gap: 9px; padding: 10px 12px; background: rgba(255,255,255,.045); cursor: pointer; }',
+    '.picker-group-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: #dce3f4; }',
+    '.picker-group-meta { flex: none; color: #8794ad; font-size: 11px; }',
+    '.picker-rows { display: flex; flex-direction: column; }',
+    '.picker-row { display: grid; grid-template-columns: 20px 46px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid rgba(255,255,255,.055); cursor: pointer; }',
+    '.picker-row:hover { background: rgba(127,147,255,.08); }',
+    '.picker-row.is-off { opacity: .48; }',
+    '.picker-thumb { width: 46px; height: 46px; border-radius: 8px; overflow: hidden; background: #1a2030; display: flex; align-items: center; justify-content: center; color: #91a0bd; font-size: 10px; font-weight: 600; }',
+    '.picker-thumb img, .picker-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }',
+    '.picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #e1e7f5; }',
+    '.picker-meta { margin-top: 2px; color: #8592aa; font-size: 10.5px; }',
+    '.picker-badge { color: #9fb1ff; font-size: 10.5px; white-space: nowrap; }',
+    '.picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid rgba(255,255,255,.08); }',
+    '.picker-hint { color: #8794ad; font-size: 11px; line-height: 1.45; }',
+    '.picker-actions { display: flex; gap: 8px; flex: none; }',
+    '.picker-btn { border: 1px solid rgba(255,255,255,.14); border-radius: 9px; padding: 8px 13px; background: rgba(255,255,255,.06); color: #dfe5f2; font-size: 12px; font-weight: 600; cursor: pointer; }',
+    '.picker-btn:hover { background: rgba(255,255,255,.12); }',
+    '.picker-btn.primary { border-color: transparent; background: linear-gradient(135deg, #6f86ff, #8f6bff); color: #fff; }',
+    '.picker-btn:disabled { opacity: .45; cursor: default; }',
+    '@media (max-width: 520px) { .picker { padding: 8px; } .picker-card { max-height: calc(100vh - 16px); } .picker-head { padding: 14px 14px 10px; } .picker-source, .picker-tools { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; } .picker-list { padding-left: 10px; padding-right: 10px; } .picker-foot { padding: 10px 14px 12px; } .picker-hint { display: none; } .picker-row { grid-template-columns: 20px 40px minmax(0,1fr); } .picker-thumb { width: 40px; height: 40px; } .picker-badge { display: none; } }',
     '</style>',
     '<div class="wrap">',
+    '  <div class="picker" hidden>',
+    '    <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择 Telegram 媒体">',
+    '      <div class="picker-head"><div><strong>选择要导入的媒体</strong><p class="picker-sub">只下载勾选的条目，不会把整个频道批量导入。</p></div><button class="picker-x" type="button" aria-label="关闭">×</button></div>',
+    '      <div class="picker-source"></div>',
+    '      <div class="picker-tools"><label class="picker-check"><input class="picker-all" type="checkbox"><span>全选</span></label><button class="picker-none picker-link" type="button">全不选</button><span class="picker-count"></span></div>',
+    '      <div class="picker-list"></div>',
+    '      <div class="picker-foot"><span class="picker-hint">最多 40 项。确认后写入 HolyPlayer 目标媒体源。</span><div class="picker-actions"><button class="picker-cancel picker-btn" type="button">取消</button><button class="picker-go picker-btn primary" type="button" disabled>导入选中</button></div></div>',
+    '    </div>',
+    '  </div>',
     '  <div class="panel"></div>',
     '  <button class="btn" type="button"><span class="dot"></span><span class="label">发送到 HolyPlayer</span></button>',
     '</div>'
@@ -47,6 +93,17 @@
   const panel = shadow.querySelector('.panel');
   const btn = shadow.querySelector('.btn');
   const label = shadow.querySelector('.label');
+  const picker = shadow.querySelector('.picker');
+  const pickerSource = shadow.querySelector('.picker-source');
+  const pickerList = shadow.querySelector('.picker-list');
+  const pickerAll = shadow.querySelector('.picker-all');
+  const pickerNone = shadow.querySelector('.picker-none');
+  const pickerCount = shadow.querySelector('.picker-count');
+  const pickerGo = shadow.querySelector('.picker-go');
+  const pickerCancel = shadow.querySelector('.picker-cancel');
+  const pickerCloseBtn = shadow.querySelector('.picker-x');
+  const pickerHint = shadow.querySelector('.picker-hint');
+  const pickerState = { groups: [], selected: new Set(), resolve: null };
 
   function show(text, isError = false) {
     panel.textContent = String(text || '');
@@ -58,14 +115,244 @@
     panel.classList.remove('show');
   }
 
+  function pickerKey(gi, fi) {
+    return gi + ':' + fi;
+  }
+
+  function pickerCleanGroups(groups) {
+    const out = [];
+    for (const group of Array.isArray(groups) ? groups : []) {
+      const files = [];
+      for (const file of Array.isArray(group && group.files) ? group.files : []) {
+        const src = String((file && (file.src || file.url)) || '').trim();
+        if (!src) continue;
+        files.push(Object.assign({}, file, { pickerSrc: src }));
+      }
+      if (!files.length) continue;
+      out.push(Object.assign({}, group, { files }));
+    }
+    return out;
+  }
+
+  function pickerSelectedGroups() {
+    const groups = [];
+    pickerState.groups.forEach((group, gi) => {
+      const files = group.files
+        .filter((file, fi) => pickerState.selected.has(pickerKey(gi, fi)))
+        .map((file) => {
+          const copy = Object.assign({}, file);
+          delete copy.pickerSrc;
+          return copy;
+        });
+      if (files.length) groups.push(Object.assign({}, group, { files }));
+    });
+    return groups;
+  }
+
+  function pickerSync() {
+    const total = pickerState.groups.reduce((sum, group) => sum + group.files.length, 0);
+    const count = pickerState.selected.size;
+    pickerCount.textContent = '已选 ' + count + ' / ' + total;
+    pickerGo.disabled = count === 0 || count > 40;
+    pickerGo.textContent = count ? '导入选中 ' + count + ' 项' : '导入选中';
+    pickerAll.checked = total > 0 && count === total;
+    pickerAll.indeterminate = count > 0 && count < total;
+    pickerHint.textContent = count > 40 ? '一次最多 40 项，请减少选择。' : '最多 40 项。确认后写入 HolyPlayer 目标媒体源。';
+    pickerList.querySelectorAll('.picker-row').forEach((row) => {
+      const key = row.getAttribute('data-key');
+      const checked = pickerState.selected.has(key);
+      const input = row.querySelector('input');
+      if (input) input.checked = checked;
+      row.classList.toggle('is-off', !checked);
+    });
+    pickerList.querySelectorAll('.picker-group').forEach((card, gi) => {
+      const group = pickerState.groups[gi];
+      if (!group) return;
+      const input = card.querySelector('.picker-group-head input');
+      if (!input) return;
+      const selectedCount = group.files.filter((file, fi) => pickerState.selected.has(pickerKey(gi, fi))).length;
+      input.checked = selectedCount > 0 && selectedCount === group.files.length;
+      input.indeterminate = selectedCount > 0 && selectedCount < group.files.length;
+    });
+  }
+
+  function pickerThumb(file) {
+    const thumb = document.createElement('span');
+    thumb.className = 'picker-thumb';
+    const src = file.pickerSrc || file.src || file.url || '';
+    const isVideo = /^video\//i.test(String(file.type || '')) || /\.(mp4|m4v|webm|mov|ogv|mkv)(\?|#|$)/i.test(src);
+    if (isVideo) {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.src = src;
+      video.addEventListener('error', () => {
+        video.remove();
+        thumb.textContent = '视频';
+      }, { once: true });
+      thumb.appendChild(video);
+    } else {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = src;
+      img.addEventListener('error', () => {
+        img.remove();
+        thumb.textContent = '图片';
+      }, { once: true });
+      thumb.appendChild(img);
+    }
+    return thumb;
+  }
+
+  function pickerRender() {
+    pickerList.replaceChildren();
+    pickerState.groups.forEach((group, gi) => {
+      const card = document.createElement('div');
+      card.className = 'picker-group';
+      const head = document.createElement('label');
+      head.className = 'picker-group-head';
+      const groupCheck = document.createElement('input');
+      groupCheck.type = 'checkbox';
+      groupCheck.setAttribute('data-group', String(gi));
+      const title = document.createElement('span');
+      title.className = 'picker-group-title';
+      title.textContent = group.title || 'Telegram';
+      const meta = document.createElement('span');
+      meta.className = 'picker-group-meta';
+      meta.textContent = group.files.length + ' 项';
+      head.append(groupCheck, title, meta);
+      const rows = document.createElement('div');
+      rows.className = 'picker-rows';
+      group.files.forEach((file, fi) => {
+        const key = pickerKey(gi, fi);
+        const row = document.createElement('label');
+        row.className = 'picker-row';
+        row.setAttribute('data-key', key);
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.setAttribute('data-gi', String(gi));
+        check.setAttribute('data-fi', String(fi));
+        check.checked = pickerState.selected.has(key);
+        const body = document.createElement('span');
+        const name = document.createElement('span');
+        name.className = 'picker-name';
+        name.textContent = file.name || '媒体';
+        name.title = file.name || '';
+        const sub = document.createElement('span');
+        sub.className = 'picker-meta';
+        const isVideo = /^video\//i.test(String(file.type || ''));
+        const size = Number(file.size) || 0;
+        sub.textContent = (isVideo ? '视频' : '图片') + (size ? ' · ' + (size > 1024 * 1024 ? (size / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(size / 1024)) + ' KB') : '');
+        body.append(name, sub);
+        const badge = document.createElement('span');
+        badge.className = 'picker-badge';
+        badge.textContent = isVideo ? '视频' : '图片';
+        row.append(check, pickerThumb(file), body, badge);
+        row.classList.toggle('is-off', !check.checked);
+        rows.appendChild(row);
+      });
+      card.append(head, rows);
+      pickerList.appendChild(card);
+    });
+    pickerSync();
+  }
+
+  function pickerOpen(groups, options) {
+    return new Promise((resolve, reject) => {
+      const clean = pickerCleanGroups(groups);
+      if (!clean.length) {
+        reject(new Error('没有找到可导入的图片或视频'));
+        return;
+      }
+      const total = clean.reduce((sum, group) => sum + group.files.length, 0);
+      const defaultMode = (options && options.defaultMode) || 'none';
+      pickerState.groups = clean;
+      pickerState.selected = new Set();
+      if (defaultMode === 'all' && total <= 40) {
+        clean.forEach((group, gi) => group.files.forEach((file, fi) => pickerState.selected.add(pickerKey(gi, fi))));
+      }
+      pickerState.resolve = resolve;
+      pickerSource.textContent = options && options.sourceName
+        ? '目标媒体源：' + options.sourceName + (options.sourcePath ? ' · ' + options.sourcePath : '')
+        : '目标媒体源：HolyPlayer 当前媒体源';
+      pickerRender();
+      picker.hidden = false;
+      if (defaultMode === 'all' && total > 40) pickerHint.textContent = '候选超过 40 项，请手动选择要导入的媒体。';
+    });
+  }
+
+  function closePicker(result) {
+    if (picker.hidden) return;
+    picker.hidden = true;
+    const resolve = pickerState.resolve;
+    pickerState.resolve = null;
+    pickerState.groups = [];
+    pickerState.selected = new Set();
+    pickerList.replaceChildren();
+    if (resolve) resolve(result);
+  }
+
+  pickerAll.addEventListener('change', () => {
+    pickerState.selected = new Set();
+    if (pickerAll.checked) {
+      pickerState.groups.forEach((group, gi) => group.files.forEach((file, fi) => pickerState.selected.add(pickerKey(gi, fi))));
+    }
+    pickerSync();
+  });
+  pickerNone.addEventListener('click', () => {
+    pickerState.selected = new Set();
+    pickerSync();
+  });
+  pickerList.addEventListener('change', (event) => {
+    const input = event.target;
+    if (!input || input.tagName !== 'INPUT') return;
+    if (input.hasAttribute('data-group')) {
+      const gi = Number(input.getAttribute('data-group'));
+      const group = pickerState.groups[gi];
+      if (!group) return;
+      group.files.forEach((file, fi) => {
+        const key = pickerKey(gi, fi);
+        if (input.checked) pickerState.selected.add(key);
+        else pickerState.selected.delete(key);
+      });
+    } else if (input.hasAttribute('data-gi')) {
+      const gi = Number(input.getAttribute('data-gi'));
+      const fi = Number(input.getAttribute('data-fi'));
+      const key = pickerKey(gi, fi);
+      if (input.checked) pickerState.selected.add(key);
+      else pickerState.selected.delete(key);
+    }
+    pickerSync();
+  });
+  pickerGo.addEventListener('click', () => {
+    if (pickerGo.disabled) return;
+    const groups = pickerSelectedGroups();
+    if (!groups.length) return;
+    closePicker(groups);
+  });
+  pickerCancel.addEventListener('click', () => closePicker(null));
+  pickerCloseBtn.addEventListener('click', () => closePicker(null));
+  picker.addEventListener('click', (event) => {
+    if (event.target === picker) closePicker(null);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !picker.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePicker(null);
+    }
+  }, true);
+
   function setBusy(busy, text) {
     btn.disabled = busy;
     label.textContent = text || (busy ? '处理中…' : '发送到 HolyPlayer');
   }
 
   function detectLabel() {
-    if (isTelegramWeb) return '收集当前媒体';
-    if (isTme) return '导入 Telegram 媒体';
+    if (isTelegramWeb) return '选择当前媒体';
+    if (isTme) return '选择 Telegram 媒体';
     if (isGofile) return '发送到 HolyPlayer';
     if (isTwiclip) return '收集 Twiclip 视频';
     if (isTwitter) return '收集推文媒体';
@@ -275,7 +562,51 @@
     });
   }
 
-  async function collectTelegramMedia(stack = true) {
+  async function openTmePicker(sourceId, stack = true) {
+    if (activeUpload) {
+      show('正在读取媒体，请稍候…');
+      return;
+    }
+    setBusy(true, '解析中…');
+    show('正在解析 Telegram 页面…');
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: 'telegram-resolve',
+        urls: [location.href],
+        sourceId
+      });
+      if (!response || !response.ok) throw new Error(response && response.error ? response.error : '解析失败');
+      const isPost = /^\/[A-Za-z0-9_]{2,}\/\d+\/?$/.test(location.pathname);
+      const picked = await pickerOpen(response.groups, {
+        defaultMode: isPost ? 'all' : 'none',
+        sourceName: response.source && response.source.name,
+        sourcePath: response.source && response.source.path
+      });
+      if (!picked) {
+        hide();
+        return;
+      }
+      const count = picked.reduce((sum, group) => sum + group.files.length, 0);
+      setBusy(true, '导入中…');
+      show('正在导入 ' + count + ' 个媒体…');
+      const result = await chrome.runtime.sendMessage({
+        type: 'telegram-import-selected',
+        groups: picked,
+        sourceId,
+        stack
+      });
+      if (!result || !result.ok) throw new Error(result && result.error ? result.error : '导入失败');
+      show('已导入 ' + (result.fileCount || count) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+      setTimeout(hide, 9000);
+    } catch (err) {
+      show(err.message || '导入失败', true);
+      throw err;
+    } finally {
+      setBusy(false, detectLabel());
+    }
+  }
+
+  async function collectTelegramMedia(stack = true, sourceId = '') {
     if (activeUpload) {
       show('正在读取媒体，请稍候…');
       return;
@@ -291,7 +622,15 @@
       }
       const total = groups.reduce((sum, group) => sum + group.files.length, 0);
       if (total > 40) throw new Error('一次最多导入 40 个媒体，请先只保留当前查看器里的媒体');
-      const metaGroups = groups.map((group) => ({
+      const picked = await pickerOpen(groups, {
+        defaultMode: result && result.viewer ? 'all' : 'none'
+      });
+      if (!picked) {
+        hide();
+        return;
+      }
+      const pickedTotal = picked.reduce((sum, group) => sum + group.files.length, 0);
+      const metaGroups = picked.map((group) => ({
         title: group.title,
         kind: 'telegram',
         pageUrl: location.href,
@@ -299,17 +638,17 @@
       }));
       const port = connectUpload();
       try {
-        const begin = await port.request({ cmd: 'begin', groups: metaGroups, stack: stack !== false }, 20000);
+        const begin = await port.request({ cmd: 'begin', groups: metaGroups, stack: stack !== false, sourceId }, 20000);
         if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'HolyPlayer 没有开始上传任务');
         const uploadId = begin.uploadId;
-        show('正在读取 ' + total + ' 个媒体…');
+        show('正在读取 ' + pickedTotal + ' 个媒体…');
         const files = [];
-        groups.forEach((group, gi) => {
+        picked.forEach((group, gi) => {
           group.files.forEach((file, fi) => {
             files.push({ gi, fi, src: file.src, name: file.name });
           });
         });
-        const state = await streamAndUpload(port, uploadId, files, total);
+        const state = await streamAndUpload(port, uploadId, files, pickedTotal);
         if (state.errors.length) {
           await port.request({ cmd: 'abort', uploadId }, 10000);
           throw new Error('有媒体没有读取成功：' + state.errors.slice(0, 2).join('；'));
@@ -317,7 +656,7 @@
         const finish = await port.request({ cmd: 'finish', uploadId }, 180000);
         if (!finish || !finish.ok) throw new Error((finish && finish.error) || '保存媒体失败');
         const job = finish.job || {};
-        show('已导入 ' + (job.imported || total) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续，按 U 打开「从链接导入」可查看进度。');
+        show('已导入 ' + (job.imported || pickedTotal) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续，按 U 打开「从链接导入」可查看进度。');
         setTimeout(hide, 9000);
       } finally {
         port.close();
@@ -358,16 +697,23 @@
       collectTelegramMedia().catch(() => {});
       return;
     }
+    if (isTme) {
+      openTmePicker('', true).catch(() => {});
+      return;
+    }
     sendGrab();
   });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!message || message.type !== 'hplayer-collect-current') return;
+    if (!message || (message.type !== 'hplayer-collect-current' && message.type !== 'hplayer-open-telegram-picker')) return;
     if (activeUpload) {
       sendResponse({ ok: true, started: false, error: '正在读取媒体，请稍候' });
       return false;
     }
-    collectTelegramMedia(message.stack !== false).catch(() => {});
+    const stack = message.stack !== false;
+    if (isTme) openTmePicker(message.sourceId || '', stack).catch(() => {});
+    else if (isTelegramWeb) collectTelegramMedia(stack, message.sourceId || '').catch(() => {});
+    else sendGrab().catch(() => {});
     sendResponse({ ok: true, started: true });
     return false;
   });
