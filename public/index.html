@@ -23,6 +23,7 @@
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="M4 17l4.5-4.5 3 3L15 12l5 5"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M17 9l4-2v10l-4-2z"/></symbol>
     <symbol id="i-stack" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><circle cx="6" cy="7" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="6" r="1.8"/><circle cx="17" cy="17" r="1.8"/><path d="M7.4 8.3l3.2 2.4M13.5 10.8l2.7-3.2M11.3 13.4l4 2.6"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></symbol>
     <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
@@ -125,6 +126,7 @@
         <button class="chip" data-type="video"><svg class="icon"><use href="#i-video"></use></svg>视频</button>
         <button class="chip" data-type="stack"><svg class="icon"><use href="#i-stack"></use></svg>分组</button>
         <button class="chip" data-type="favorite"><svg class="icon"><use href="#i-heart"></use></svg>喜欢</button>
+        <button class="chip" data-type="map"><svg class="icon"><use href="#i-map"></use></svg>相似性地图</button>
       </div>
       <div class="filter-right">
         <button id="tagFilterBtn" type="button" class="select tag-filter" title="按标签筛选：支持交集或并集">全部标签</button>
@@ -193,6 +195,48 @@
         </div>
       </section>
 
+      <section id="mapView" class="map-view" hidden aria-label="相似性地图">
+        <header class="map-head">
+          <div class="map-title">
+            <p class="eyebrow">SEMANTIC MAP</p>
+            <div class="map-title-row"><h2>相似性地图</h2><span id="mapMeta" class="map-meta"></span></div>
+            <p id="mapHint" class="map-sub">距离越近，画面越相似。悬停看预览，点击打开播放器。</p>
+          </div>
+          <div class="map-tools">
+            <div id="mapScope" class="map-scope" role="group" aria-label="地图范围">
+              <button type="button" class="active" data-map-scope="all">全部</button>
+              <button type="button" data-map-scope="image">图片</button>
+              <button type="button" data-map-scope="video">视频</button>
+            </div>
+            <button id="mapReloadBtn" type="button" class="btn btn-ghost btn-sm" title="重新计算二维投影与聚类"><svg class="icon"><use href="#i-refresh"></use></svg>重新计算</button>
+            <button id="mapPlayBtn" type="button" class="btn btn-primary btn-sm" disabled><svg class="icon"><use href="#i-shuffle"></use></svg><span id="mapPlayLabel">播放本簇</span></button>
+          </div>
+        </header>
+        <div class="map-body">
+          <div id="mapStage" class="map-stage">
+            <canvas id="mapCanvas" class="map-canvas" aria-label="语义地图画布"></canvas>
+            <div id="mapTip" class="map-tip" hidden>
+              <img id="mapTipImg" alt="">
+              <strong id="mapTipName"></strong>
+              <span id="mapTipMeta"></span>
+            </div>
+            <div id="mapEmpty" class="map-empty" hidden>
+              <div class="map-empty-icon"><svg class="icon"><use href="#i-map"></use></svg></div>
+              <h3 id="mapEmptyTitle">还没有语义地图</h3>
+              <p id="mapEmptyText">需要先开启 AI 并建立语义索引。</p>
+              <button id="mapEmptyBtn" type="button" class="btn btn-primary btn-sm" hidden>开启 AI</button>
+            </div>
+            <div class="map-legend"><span class="map-legend-dot"></span>颜色代表画面簇</div>
+            <div id="mapZoomHint" class="map-zoom-hint">滚轮缩放 · 拖拽平移 · 双击复位</div>
+          </div>
+          <aside class="map-side">
+            <div class="map-side-head"><strong>画面簇</strong><span id="mapClusterCount"></span></div>
+            <div id="mapClusterList" class="map-cluster-list"></div>
+            <p class="map-side-note">标签筛选也会作用在地图上</p>
+          </aside>
+        </div>
+      </section>
+
       <div id="grid" class="grid" aria-live="polite"></div>
       <div id="gridSentinel" class="sentinel"></div>
       <div id="loadingMore" class="loading-more" hidden><svg class="icon spin"><use href="#i-loader"></use></svg>加载更多…</div>
@@ -210,7 +254,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.18.4</span>
+        <span id="versionLabel" class="version">v0.18.5</span>
       </div>
     </footer>
   </div>
@@ -367,7 +411,11 @@
       <section class="tag-filter-box">
         <div class="sidebar-section-head">
           <div><strong>筛选媒体</strong><span id="tagFilterHint">全部媒体</span></div>
-          <button id="clearTagFilterBtn" type="button" class="btn btn-ghost btn-sm">清除</button>
+          <div class="tag-filter-actions">
+            <button id="tagFilterAllBtn" type="button" class="btn btn-ghost btn-sm">全选</button>
+            <button id="tagFilterNoneBtn" type="button" class="btn btn-ghost btn-sm">全不选</button>
+            <button id="clearTagFilterBtn" type="button" class="btn btn-ghost btn-sm">清除</button>
+          </div>
         </div>
         <div id="tagFilterMode" class="tag-filter-mode" role="group" aria-label="标签筛选方式">
           <button type="button" class="active" data-filter-mode="or">任一标签 · 并集</button>
@@ -469,8 +517,8 @@
         <div id="aiSearchResults" class="ai-result-list"></div>
       </section>
       <section class="ai-map-entry">
-        <div><strong>语义地图</strong><span>按画面相似度把媒体铺成一张图，圈选后可以直接随机播放。</span></div>
-        <button id="aiMapBtn" type="button" class="btn btn-ghost btn-sm">生成语义地图</button>
+        <div><strong>相似性地图</strong><span>按画面相似度把媒体铺成一张图，点簇即可随机播放。</span></div>
+        <button id="aiMapBtn" type="button" class="btn btn-ghost btn-sm">打开地图</button>
       </section>
       <section class="ai-dup-entry">
         <div class="ai-section-head"><div><strong>自动查重</strong><span>用已建立的语义向量找出画面重复的媒体，不会删除任何文件。</span></div></div>
@@ -497,25 +545,6 @@
       <p id="aiTagAbove" class="hint"></p>
       <div id="aiTagPreviewList" class="ai-result-list"></div>
       <div class="modal-foot"><span class="hint">只会写入虚线弱标签，不会覆盖手动标签</span><button id="aiTagApplyBtn" type="button" class="btn btn-primary">应用为弱标签</button></div>
-    </form>
-  </dialog>
-
-  <dialog id="aiMapDialog" class="modal ai-map-modal">
-    <form method="dialog" class="modal-inner">
-      <div class="modal-head">
-        <div><p class="eyebrow">SEMANTIC MAP</p><h2>语义地图</h2></div>
-        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
-      </div>
-      <p class="modal-desc">距离越近代表画面越相似。点击点可以查看媒体，点击右侧簇可以选中一组，再直接随机播放这一簇。</p>
-      <div class="ai-map-layout">
-        <canvas id="aiMapCanvas" class="ai-map-canvas" width="760" height="560"></canvas>
-        <aside class="ai-map-side">
-          <div class="ai-section-head"><div><strong>画面簇</strong><span id="aiMapMeta"></span></div></div>
-          <div id="aiClusterList" class="ai-cluster-list"></div>
-          <button id="aiMapRandomBtn" type="button" class="btn btn-primary btn-sm" disabled>随机播放选中簇</button>
-        </aside>
-      </div>
-      <div class="modal-foot"><span id="aiMapHint" class="hint">生成地图需要先建立语义索引</span><button class="btn btn-ghost" value="close">关闭</button></div>
     </form>
   </dialog>
 

@@ -117,7 +117,14 @@ const state = {
   aiSearchItems: [],
   aiSearchQuery: '',
   aiMapData: null,
+  aiMapStamp: 0,
   aiMapSelected: null,
+  mapScope: 'all',
+  mapScale: 1,
+  mapPanX: 0,
+  mapPanY: 0,
+  mapHoverId: null,
+  mapLoading: false,
   semantic: {
     active: false,
     loading: false,
@@ -169,6 +176,9 @@ let tagDockExpanded = false;
 let tagDockInputActive = false;
 // Transient, per-tagging-session suggestions. Never written to state or the API.
 let tagSuggestionSession = null;
+// Media touched by manual tagging in the current session. When the session ends
+// we clear their weak tags but keep every manual tag.
+let tagSessionTouched = new Set();
 let hoverStage = null;
 let hoverStageCard = null;
 let hoverStageHideTimer = 0;
@@ -177,6 +187,8 @@ let hoverStageWatchTimer = 0;
 let tagDockWatchTimer = 0;
 let suppressHoverPreview = false;
 let hoverSuppressArmed = false;
+const mapDrag = { active: false, moved: false, startX: 0, startY: 0, panX: 0, panY: 0, pointerId: null };
+let mapHoverRaf = 0;
 let hoverStageItem = null;
 let similarRequestToken = 0;
 let similarDrawerHome = null;
@@ -279,7 +291,7 @@ function cacheEls() {
     'settingShowBlocked', 'settingPrivacy', 'settingBackgroundMode', 'resetGroupsBtn', 'resetStateBtn', 'resetStatsBtn', 'clearThumbsBtn', 'resetAllBtn',
     'cardDetailPopover', 'cardDetailTitle', 'cardDetailBody', 'cardDetailClose', 'cardDetailReveal',
     'compatBanner', 'compatBannerText', 'compatEdgeBtn', 'compatDismissBtn',
-    'tagsBtn', 'tagFilterBtn', 'tagFilterHint', 'tagFilterMode', 'tagFilterChips', 'clearTagFilterBtn',
+    'tagsBtn', 'tagFilterBtn', 'tagFilterHint', 'tagFilterMode', 'tagFilterChips', 'tagFilterAllBtn', 'tagFilterNoneBtn', 'clearTagFilterBtn',
     'manageTagsBtn', 'tagPopover', 'tagPopoverList',
     'tagsDialog', 'newTagName', 'tagColorRow', 'createTagBtn', 'tagList', 'tagFeatureCount',
     'autoTagBtn', 'clearWeakBtn', 'tagProgress', 'tagBarFill', 'tagProgressText', 'stopTagIndexBtn',
@@ -291,7 +303,9 @@ function cacheEls() {
     'aiDupBtn', 'aiDupStatus', 'aiDupResults',
     'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
     'aiTagWeight', 'aiTagWeightValue', 'aiTagWeightHint', 'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
-    'aiMapDialog', 'aiMapCanvas', 'aiMapMeta', 'aiClusterList', 'aiMapRandomBtn', 'aiMapHint',
+    'mapView', 'mapMeta', 'mapHint', 'mapScope', 'mapReloadBtn', 'mapPlayBtn', 'mapStage', 'mapCanvas',
+    'mapTip', 'mapTipImg', 'mapTipName', 'mapTipMeta', 'mapEmpty', 'mapEmptyTitle', 'mapEmptyText', 'mapEmptyBtn',
+    'mapClusterCount', 'mapClusterList', 'mapZoomHint', 'mapPlayLabel',
     'playerSimilarBtn', 'similarDrawer', 'similarMeta', 'similarList', 'similarEmpty', 'similarCloseBtn',
     'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
@@ -397,7 +411,7 @@ function bindUi() {
   els.aiSearchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); runAiSearch(); }
   });
-  els.aiMapBtn.addEventListener('click', () => openAiMap());
+  els.aiMapBtn.addEventListener('click', () => { if (els.aiDialog && els.aiDialog.open) els.aiDialog.close(); openMapTab(); });
   if (els.aiDupBtn) els.aiDupBtn.addEventListener('click', () => runAiDuplicates());
   els.aiTagThreshold.addEventListener('input', () => scheduleAiTagPreview());
   els.aiTagWeight.addEventListener('input', () => {
@@ -407,12 +421,28 @@ function bindUi() {
     state.aiTagTimer = setTimeout(() => loadAiTagPreview(null), 260);
   });
   els.aiTagApplyBtn.addEventListener('click', () => applyAiTag());
-  els.aiMapCanvas.addEventListener('click', (event) => handleAiMapClick(event));
-  els.aiMapRandomBtn.addEventListener('click', () => playAiMapCluster());
+  if (els.mapReloadBtn) els.mapReloadBtn.addEventListener('click', () => loadAiMap(true));
+  if (els.mapPlayBtn) els.mapPlayBtn.addEventListener('click', () => playMapCluster());
+  if (els.mapScope) els.mapScope.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-map-scope]');
+    if (!button) return;
+    setMapScope(button.getAttribute('data-map-scope'));
+  });
+  if (els.mapCanvas) {
+    els.mapCanvas.addEventListener('pointermove', handleMapPointerMove);
+    els.mapCanvas.addEventListener('pointerdown', handleMapPointerDown);
+    els.mapCanvas.addEventListener('pointerup', handleMapPointerUp);
+    els.mapCanvas.addEventListener('pointercancel', () => { mapDrag.active = false; mapDrag.moved = false; els.mapCanvas.classList.remove('is-dragging'); hideMapTip(); });
+    els.mapCanvas.addEventListener('pointerleave', () => { if (!mapDrag.active) hideMapTip(); });
+    els.mapCanvas.addEventListener('dblclick', () => resetMapView());
+    els.mapCanvas.addEventListener('wheel', handleMapWheel, { passive: false });
+  }
   els.settingAiEnabled.addEventListener('change', () => toggleAiEnabled(els.settingAiEnabled.checked));
   els.aiManageBtn.addEventListener('click', () => { if (els.settingsDialog.open) els.settingsDialog.close(); openAiDialog(); });
   els.tagFilterBtn.addEventListener('click', () => openTagFilterSidebar());
   els.clearTagFilterBtn.addEventListener('click', () => clearTagFilter());
+  els.tagFilterAllBtn.addEventListener('click', () => selectAllTagFilter());
+  els.tagFilterNoneBtn.addEventListener('click', () => clearTagFilter());
   els.tagFilterMode.addEventListener('click', (event) => {
     const button = event.target.closest('[data-filter-mode]');
     if (!button) return;
@@ -720,7 +750,11 @@ function bindUi() {
     if (event.target.closest('#cardDetailPopover') || event.target.closest('.card-detail-btn')) return;
     closeCardDetail();
   });
-  window.addEventListener('resize', () => { relayoutFlow(); closeTagPopover(0); });
+  window.addEventListener('resize', () => {
+    relayoutFlow();
+    closeTagPopover(0);
+    if (state.type === 'map') { clampMapPan(); drawMap(); }
+  });
   // Only the media wall scrolling should dismiss the floating panels. Listening
   // on window in capture phase also caught wheel scrolling inside the tag dock,
   // which closed the dock the user was scrolling.
@@ -983,6 +1017,7 @@ function showWelcome() {
   els.grid.hidden = true;
   els.gridSentinel.hidden = true;
   els.loadingMore.hidden = true;
+  if (els.mapView) els.mapView.hidden = true;
   els.statText.textContent = '选择一个文件夹开始';
   els.scanStatus.textContent = '';
 }
@@ -1008,6 +1043,13 @@ function applyLibraryState(library) {
   state.stackMap = new Map((library.stacks || []).map((stack) => [stack.id, stack]));
   updateCompatBanner();
   state.selected.clear();
+  const libraryStamp = Number(library.scannedAt) || 0;
+  if (state.aiMapStamp && state.aiMapStamp !== libraryStamp) {
+    state.aiMapData = null;
+    state.aiMapSelected = null;
+    resetMapView();
+  }
+  state.aiMapStamp = libraryStamp;
   state.lastLibraryAt = Date.now();
   player.configure({ settings: state.settings, likes: state.likes, blocks: state.blocks, stats: state.mediaStats, tags: state.tags, itemTags: state.itemTags, showBlocked: state.settings.showBlocked });
   updateFolderLabel();
@@ -1144,6 +1186,15 @@ function clearTagFilter() {
   state.tagFilterIds = [];
   saveTagFilter();
   renderAll({ resetScroll: false, patch: true });
+}
+
+function selectAllTagFilter() {
+  const ids = tagFilterChoices().map((tag) => tag.id);
+  if (!ids.length) return;
+  state.tagFilterIds = ids;
+  saveTagFilter();
+  renderAll({ resetScroll: false, patch: true });
+  if (state.tagFilterMode === 'and') toast('交集模式已全选：只会显示同时具备全部标签的媒体');
 }
 
 function focusBlockedTag() {
@@ -1730,6 +1781,14 @@ function renderAll(options = {}) {
     closeTagPopover(0);
   }
   if (!state.library) { buildEntries(); updateStatus(); showWelcome(); return; }
+  if (state.type === 'map') {
+    buildEntries();
+    updateFilters();
+    renderMapTab();
+    updateStatus();
+    return;
+  }
+  hideMapLayer();
   const scrollTop = els.grid.parentElement ? els.grid.parentElement.scrollTop : 0;
   const previousRendered = state.rendered || 0;
   buildEntries();
@@ -1815,6 +1874,14 @@ function updateStatus() {
     return;
   }
   const sourceInfo = enabledSources > 1 ? ' · ' + enabledSources + ' 个源' : '';
+  if (state.type === 'map') {
+    const points = mapVisiblePoints();
+    const clusters = mapClusters(points);
+    els.statText.textContent = state.aiMapData
+      ? '相似性地图 · ' + points.length + ' 个点 · ' + clusters.length + ' 簇' + sourceInfo
+      : '相似性地图 · 等待生成' + sourceInfo;
+    return;
+  }
   if (state.semantic.active) {
     const found = state.semantic.rows.length;
     const suffix = entries !== found ? ' / ' + found : '';
@@ -2086,6 +2153,31 @@ function tagSessionKey(entry) {
 
 function clearTagSuggestionSession() {
   tagSuggestionSession = null;
+  flushTagSessionWeakTags();
+}
+
+function noteTagSessionTouched(items) {
+  for (const item of items || []) {
+    if (item && item.id) tagSessionTouched.add(item.id);
+  }
+}
+
+function flushTagSessionWeakTags() {
+  const ids = [...tagSessionTouched];
+  tagSessionTouched = new Set();
+  if (!ids.length) return;
+  api('/api/tags', { body: { action: 'clear-weak-media', ids } }).then((result) => {
+    if (!result || !result.ok) return;
+    for (const id of ids) {
+      const map = state.itemTags[id];
+      if (!map) continue;
+      for (const [tagId, mode] of Object.entries(map)) {
+        if (mode === 'weak') delete map[tagId];
+      }
+      if (!Object.keys(map).length) delete state.itemTags[id];
+    }
+    refreshTagViews();
+  }).catch(() => {});
 }
 
 function entryManualTagIds(entry) {
@@ -2274,6 +2366,7 @@ async function toggleTagForItems(items, tag, value) {
     toast(err.message || '无法更新标签', { type: 'error' });
     return;
   }
+  if (enabled) noteTagSessionTouched(items);
   setTagSuggestionSession({ items });
   if (player.isOpen) player.renderTags();
   const dockTarget = tagPopoverEntry || dockEntry || (dockCard && dockCard._entry);
@@ -2320,6 +2413,7 @@ function refreshTagViews() {
   const previousFilterKey = tagFilterKey();
   renderTagFilter();
   if (tagFilterKey() !== previousFilterKey) renderAll({ resetScroll: false, patch: true });
+  else if (state.type === 'map' && state.aiMapData) renderMapTab();
 }
 
 function ensureTagPopover() {
@@ -2477,7 +2571,8 @@ async function quickAddTag(name, entry) {
   const result = await api('/api/tags/assign', { body: { ids, tagId: tag.id, value: true } });
   if (created && Array.isArray(created.tags)) result.tags = created.tags;
   applyTagsPayload(result);
-  setTagSuggestionSession(entry, tag.id);
+  noteTagSessionTouched(entry.items);
+  setTagSuggestionSession(entry);
   if (tagPopover && !tagPopover.hidden) {
     renderTagDock(entry, tagDockExpanded);
     requestAnimationFrame(() => positionTagDock(tagPopoverCard, tagPopoverSide));
@@ -3791,154 +3886,577 @@ async function applyAiTag() {
   }
 }
 
-async function openAiMap() {
-  if (!aiEnabled()) { toast('请先开启 AI 语义模块', { type: 'error' }); return; }
-  if (!aiInstalled()) { toast('请先安装 AI 运行环境和模型', { type: 'error' }); return; }
-  if (!els.aiMapDialog.open) els.aiMapDialog.showModal();
-  state.aiMapData = null;
-  state.aiMapSelected = null;
-  els.aiMapMeta.textContent = '正在计算…';
-  els.aiMapHint.textContent = '正在把语义向量降到二维，首次生成可能需要几十秒';
-  els.aiClusterList.replaceChildren();
-  els.aiMapRandomBtn.disabled = true;
-  drawAiMapEmpty('正在生成语义地图…');
-  try {
-    const data = await api('/api/ai/map', { body: {} });
-    renderAiMap(data);
-  } catch (err) {
-    els.aiMapMeta.textContent = '生成失败';
-    els.aiMapHint.textContent = err.message || '无法生成语义地图';
-    drawAiMapEmpty(err.message || '无法生成语义地图');
-  }
-}
-
-function renderAiMap(data) {
-  const points = (data.points || []).filter((point) => state.itemMap.has(point.id) && (blockedVisible() || !state.blocks[point.id]));
-  state.aiMapData = { ...data, points };
-  state.aiMapSelected = null;
-  const counts = new Map();
-  for (const point of points) counts.set(point.cluster, (counts.get(point.cluster) || 0) + 1);
-  const clusters = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, count }));
-  state.aiMapData.clusters = clusters;
-  const namedClusters = clusters.filter((cluster) => cluster.id >= 0).length;
-  els.aiMapMeta.textContent = points.length
-    ? (String(data.method || 'umap').toUpperCase() + ' · ' + points.length + ' 项 · ' + (namedClusters ? namedClusters + ' 簇' : '未形成簇'))
-    : '没有可展示的点';
-  els.aiMapMeta.title = data.clusterMethod === 'kmeans' ? '未形成密度簇，使用 KMeans 辅助分组' : '使用 HDBSCAN 密度聚类';
-  els.aiMapHint.textContent = points.length ? '点击任意点查看媒体；选中右侧簇后可以随机播放这一簇。' : '还没有已索引的媒体';
-  renderAiClusterList();
-  drawAiMap();
-  els.aiMapRandomBtn.disabled = !points.length;
-}
-
-function renderAiClusterList() {
-  els.aiClusterList.replaceChildren();
+function mapBasePoints() {
   const data = state.aiMapData;
-  if (!data) return;
-  const all = el('button', 'ai-cluster' + (state.aiMapSelected === null ? ' active' : ''));
-  all.type = 'button';
-  all.append(el('span', 'ai-cluster-name', '全部'));
-  all.append(el('span', 'ai-cluster-count', String(data.points.length)));
-  all.addEventListener('click', () => { state.aiMapSelected = null; renderAiClusterList(); drawAiMap(); });
-  els.aiClusterList.append(all);
-  (data.clusters || []).forEach((cluster, index) => {
-    const button = el('button', 'ai-cluster' + (state.aiMapSelected === cluster.id ? ' active' : ''));
-    button.type = 'button';
-    button.style.setProperty('--cluster-color', AI_CLUSTER_COLORS[index % AI_CLUSTER_COLORS.length]);
-    button.append(el('span', 'ai-cluster-name', cluster.id >= 0 ? '簇 ' + (index + 1) : '未聚类'));
-    button.append(el('span', 'ai-cluster-count', cluster.count + ' 项'));
-    button.addEventListener('click', () => { state.aiMapSelected = cluster.id; renderAiClusterList(); drawAiMap(); });
-    els.aiClusterList.append(button);
+  if (!data || !Array.isArray(data.points)) return [];
+  return data.points.filter((point) => {
+    const item = state.itemMap.get(point.id);
+    if (!item) return false;
+    if (!blockedVisible() && state.blocks[item.id]) return false;
+    return itemMatchesTagFilter(item);
   });
 }
 
-function drawAiMapEmpty(message) {
-  const canvas = els.aiMapCanvas;
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#0b0e15';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.font = '15px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(message, canvas.width / 2, canvas.height / 2);
-  ctx.textAlign = 'left';
+function mapVisiblePoints() {
+  const scope = state.mapScope;
+  return mapBasePoints().filter((point) => {
+    if (scope === 'all') return true;
+    const item = state.itemMap.get(point.id);
+    return item && item.kind === scope;
+  });
 }
 
-function drawAiMap() {
-  const canvas = els.aiMapCanvas;
-  if (!canvas) return;
-  const data = state.aiMapData;
+function mapClusters(points = mapVisiblePoints()) {
+  const counts = new Map();
+  for (const point of points) counts.set(point.cluster, (counts.get(point.cluster) || 0) + 1);
+  const list = [...counts.entries()]
+    .map(([id, count]) => ({ id, count }))
+    .sort((a, b) => (a.id < 0 ? 1 : 0) - (b.id < 0 ? 1 : 0) || b.count - a.count || a.id - b.id);
+  let colorIndex = 0;
+  return list.map((cluster) => ({
+    ...cluster,
+    color: cluster.id < 0 ? '#626a7d' : AI_CLUSTER_COLORS[colorIndex++ % AI_CLUSTER_COLORS.length]
+  }));
+}
+
+function mapClusterTagLabels(points) {
+  const global = new Map();
+  const byCluster = new Map();
+  for (const point of points) {
+    const assignment = state.itemTags[point.id];
+    if (!assignment) continue;
+    const key = String(point.cluster);
+    if (!byCluster.has(key)) byCluster.set(key, new Map());
+    const bucket = byCluster.get(key);
+    for (const [tagId, mode] of Object.entries(assignment)) {
+      if (mode !== 'manual' || tagId === BLOCK_TAG_ID) continue;
+      const tag = state.tags.find((entry) => entry.id === tagId);
+      if (!tag) continue;
+      bucket.set(tag.name, (bucket.get(tag.name) || 0) + 1);
+      global.set(tag.name, (global.get(tag.name) || 0) + 1);
+    }
+  }
+  const labels = new Map();
+  for (const [key, bucket] of byCluster) {
+    labels.set(key, [...bucket.entries()]
+      .map(([name, count]) => ({ name, count, lift: count / Math.max(1, global.get(name) || count) }))
+      .filter((entry) => entry.count >= 2)
+      .sort((a, b) => b.lift - a.lift || b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+      .slice(0, 2)
+      .map((entry) => entry.name));
+  }
+  return labels;
+}
+
+function showMapEmpty(title, text, buttonLabel, action) {
+  if (!els.mapEmpty) return;
+  els.mapEmpty.hidden = false;
+  if (els.mapEmptyTitle) els.mapEmptyTitle.textContent = title || '';
+  if (els.mapEmptyText) els.mapEmptyText.textContent = text || '';
+  if (els.mapEmptyBtn) {
+    els.mapEmptyBtn.hidden = !buttonLabel;
+    els.mapEmptyBtn.textContent = buttonLabel || '';
+    els.mapEmptyBtn.onclick = typeof action === 'function' ? action : null;
+  }
+}
+
+function clearMapCanvas() {
+  if (!els.mapCanvas) return;
+  const geom = sizeMapCanvas();
+  if (geom) geom.ctx.clearRect(0, 0, geom.w, geom.h);
+}
+
+function openMapTab() {
+  if (state.type !== 'map') {
+    state.type = 'map';
+    state.aiMapSelected = null;
+    resetMapView();
+  }
+  renderAll({ resetScroll: true });
+}
+
+function renderMapTab(options = {}) {
+  if (!els.mapView) return;
+  els.welcome.hidden = true;
+  els.emptyState.hidden = true;
+  els.grid.hidden = true;
+  els.gridSentinel.hidden = true;
+  els.loadingMore.hidden = true;
+  els.mapView.hidden = false;
+  if (options.resetScroll) {
+    const main = document.getElementById('main');
+    if (main) main.scrollTop = 0;
+  }
+  $$('#mapScope [data-map-scope]').forEach((button) => {
+    button.classList.toggle('active', button.getAttribute('data-map-scope') === state.mapScope);
+  });
+  updateStatus();
+
+  const enabled = aiEnabled();
+  const installed = aiInstalled();
+  if (!enabled || !installed) {
+    state.aiMapData = null;
+    els.mapMeta.textContent = '尚未启用';
+    els.mapHint.textContent = enabled
+      ? '安装本地 AI 运行环境和模型后，就能按画面相似度生成地图。'
+      : '在设置里开启 AI 语义模块后，就能按画面相似度生成地图。';
+    els.mapClusterCount.textContent = '—';
+    els.mapClusterList.replaceChildren();
+    els.mapPlayBtn.disabled = true;
+    els.mapPlayLabel.textContent = '播放全部';
+    els.mapReloadBtn.disabled = true;
+    els.mapZoomHint.hidden = true;
+    clearMapCanvas();
+    showMapEmpty('相似性地图需要本地 AI', '所有计算都在本机完成，不会上传媒体。', enabled ? '去安装' : '去开启', () => openAiDialog());
+    return;
+  }
+
+  els.mapReloadBtn.disabled = !!state.mapLoading;
+  if (!state.aiMapData) {
+    els.mapMeta.textContent = state.mapLoading ? '正在生成…' : '等待生成';
+    els.mapHint.textContent = '把已索引媒体的语义向量降到二维，第一次生成可能需要几十秒。';
+    els.mapClusterCount.textContent = '—';
+    els.mapClusterList.replaceChildren();
+    els.mapPlayBtn.disabled = true;
+    els.mapPlayLabel.textContent = '播放全部';
+    els.mapZoomHint.hidden = true;
+    if (!state.mapLoading) {
+      showMapEmpty('还没有相似性地图', '按画面相似度把媒体铺成一张图。颜色代表不同的画面簇。', '生成地图', () => loadAiMap(true));
+      loadAiMap(false);
+    } else {
+      showMapEmpty('正在生成相似性地图…', '模型会把每个已索引媒体的画面语义放到二维平面上。', null, null);
+    }
+    return;
+  }
+
+  const all = mapBasePoints();
+  const points = mapVisiblePoints();
+  const clusters = mapClusters(points);
+  if (state.aiMapSelected !== null && !clusters.some((cluster) => String(cluster.id) === String(state.aiMapSelected))) {
+    state.aiMapSelected = null;
+  }
+  const knownClusters = clusters.filter((cluster) => cluster.id >= 0).length;
+  const method = String(state.aiMapData.method || 'umap').toUpperCase();
+  const clusterMethod = state.aiMapData.clusterMethod === 'kmeans' ? 'KMeans 辅助分组' : 'HDBSCAN 密度聚类';
+  els.mapMeta.textContent = points.length
+    ? method + ' · ' + (all.length !== points.length ? points.length + ' / ' + all.length + ' 项 · ' : points.length + ' 项 · ') + (knownClusters ? knownClusters + ' 簇' : '未形成簇')
+    : '这个范围没有点';
+  els.mapMeta.title = clusterMethod;
+  els.mapHint.textContent = points.length
+    ? '悬停查看缩略图，点击直接播放；右侧选择一簇后可以随机播放这一簇。滚轮缩放，拖拽平移，双击复位。'
+    : '换一个媒体类型，或清除标签筛选后再试。';
+  els.mapClusterCount.textContent = points.length + ' 项 · ' + clusters.length + ' 簇';
+  renderMapClusters(points, clusters);
+  els.mapPlayBtn.disabled = !points.length;
+  els.mapPlayLabel.textContent = state.aiMapSelected === null ? '播放全部' : '播放本簇';
+  els.mapZoomHint.hidden = !points.length;
+  if (!points.length) {
+    clearMapCanvas();
+    showMapEmpty('这个范围没有可展示的点', '换一个媒体类型，或清除标签筛选后再试。', null, null);
+    return;
+  }
+  els.mapEmpty.hidden = true;
+  requestAnimationFrame(() => drawMap());
+}
+
+function renderMapClusters(points, clusters) {
+  if (!els.mapClusterList) return;
+  els.mapClusterList.replaceChildren();
+  const labels = mapClusterTagLabels(points);
+  const all = el('button', 'map-cluster' + (state.aiMapSelected === null ? ' active' : ''));
+  all.type = 'button';
+  const allDot = el('span', 'map-cluster-dot');
+  allDot.style.background = 'linear-gradient(135deg, #7c9cff, #b18cff)';
+  const allText = el('span', 'map-cluster-text');
+  allText.append(el('span', 'map-cluster-name', '全部'));
+  allText.append(el('span', 'map-cluster-tags', '当前范围'));
+  all.append(allDot, allText, el('span', 'map-cluster-count', points.length + ' 项'));
+  all.addEventListener('click', () => { state.aiMapSelected = null; renderMapTab(); });
+  els.mapClusterList.append(all);
+
+  let knownIndex = 0;
+  for (const cluster of clusters) {
+    const name = cluster.id < 0 ? '未聚类' : '簇 ' + (++knownIndex);
+    const tags = labels.get(String(cluster.id)) || [];
+    const button = el('button', 'map-cluster' + (String(state.aiMapSelected) === String(cluster.id) ? ' active' : ''));
+    button.type = 'button';
+    button.title = tags.length ? name + ' · ' + tags.join(' · ') : name;
+    const dot = el('span', 'map-cluster-dot');
+    dot.style.background = cluster.color;
+    const text = el('span', 'map-cluster-text');
+    text.append(el('span', 'map-cluster-name', name));
+    text.append(el('span', 'map-cluster-tags', tags.length ? tags.join(' · ') : '相似画面'));
+    button.append(dot, text, el('span', 'map-cluster-count', cluster.count + ' 项'));
+    button.addEventListener('click', () => {
+      state.aiMapSelected = String(state.aiMapSelected) === String(cluster.id) ? null : cluster.id;
+      renderMapTab();
+    });
+    els.mapClusterList.append(button);
+  }
+}
+
+async function loadAiMap(force = false) {
+  if (state.mapLoading) return;
+  if (!aiEnabled() || !aiInstalled()) { renderMapTab(); return; }
+  state.mapLoading = true;
+  if (force) {
+    state.aiMapData = null;
+    state.aiMapSelected = null;
+    resetMapView();
+  }
+  renderMapTab();
+  if (els.mapReloadBtn) els.mapReloadBtn.disabled = true;
+  try {
+    const data = await api('/api/ai/map', { body: {} });
+    if (!data || !Array.isArray(data.points)) throw new Error('地图数据格式不正确');
+    state.aiMapData = { ...data, points: data.points };
+    state.aiMapSelected = null;
+    resetMapView();
+    renderMapTab();
+  } catch (err) {
+    state.aiMapData = null;
+    if (els.mapMeta) els.mapMeta.textContent = '生成失败';
+    if (els.mapHint) els.mapHint.textContent = err.message || '无法生成相似性地图';
+    showMapEmpty('生成地图失败', err.message || '无法生成相似性地图', '重试', () => loadAiMap(true));
+  } finally {
+    state.mapLoading = false;
+    if (els.mapReloadBtn) els.mapReloadBtn.disabled = false;
+  }
+}
+
+function setMapScope(scope) {
+  const next = ['all', 'image', 'video'].includes(scope) ? scope : 'all';
+  if (state.mapScope === next) return;
+  state.mapScope = next;
+  state.aiMapSelected = null;
+  resetMapView();
+  renderMapTab();
+}
+
+function mapBounds(points) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    const x = Number(point.x);
+    const y = Number(point.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  if (!Number.isFinite(minX)) return { minX: 0, maxX: 1, minY: 0, maxY: 1 };
+  return { minX, maxX, minY, maxY };
+}
+
+function mapProject(point, bounds) {
+  const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
+  const spanY = Math.max(1e-6, bounds.maxY - bounds.minY);
+  return {
+    x: (Number(point.x) - bounds.minX) / spanX,
+    y: (Number(point.y) - bounds.minY) / spanY
+  };
+}
+
+function mapScreenPoint(point, geom, bounds) {
+  const project = mapProject(point, bounds);
+  const cx = geom.w / 2;
+  const cy = geom.h / 2;
+  const baseX = geom.pad + project.x * Math.max(1, geom.w - geom.pad * 2);
+  const baseY = geom.pad + project.y * Math.max(1, geom.h - geom.pad * 2);
+  return {
+    x: cx + (baseX - cx) * state.mapScale + state.mapPanX,
+    y: cy + (baseY - cy) * state.mapScale + state.mapPanY
+  };
+}
+
+function sizeMapCanvas() {
+  const canvas = els.mapCanvas;
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return null;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const width = Math.round(rect.width * dpr);
+  const height = Math.round(rect.height * dpr);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#0b0e15';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!data || !data.points.length) { drawAiMapEmpty('还没有语义地图'); return; }
-  const pad = 28;
-  const width = canvas.width - pad * 2;
-  const height = canvas.height - pad * 2;
-  const clusterOrder = (data.clusters || []).map((cluster) => cluster.id);
-  for (const point of data.points) {
-    const index = Math.max(0, clusterOrder.indexOf(point.cluster));
-    const color = AI_CLUSTER_COLORS[index % AI_CLUSTER_COLORS.length];
-    const selected = state.aiMapSelected === null || state.aiMapSelected === point.cluster;
-    const px = pad + point.x * width;
-    const py = pad + point.y * height;
-    ctx.globalAlpha = selected ? 0.18 : 0.04;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pad = Math.max(18, Math.min(38, rect.width * 0.038));
+  return { ctx, w: rect.width, h: rect.height, pad };
+}
+
+function drawMap() {
+  if (!els.mapCanvas || els.mapView.hidden) return;
+  const geom = sizeMapCanvas();
+  if (!geom) return;
+  const { ctx, w, h } = geom;
+  ctx.clearRect(0, 0, w, h);
+  const points = mapVisiblePoints();
+  if (!points.length) return;
+  const bounds = mapBounds(points);
+  const clusters = mapClusters(points);
+  const colorById = new Map(clusters.map((cluster) => [String(cluster.id), cluster.color]));
+  const selectedKey = state.aiMapSelected === null ? null : String(state.aiMapSelected);
+  const baseRadius = clamp(2.15 * Math.sqrt(state.mapScale), 2.15, 4.6);
+  const hasSelection = selectedKey !== null;
+
+  for (const point of points) {
+    if (hasSelection && String(point.cluster) === selectedKey) continue;
+    const screen = mapScreenPoint(point, geom, bounds);
+    ctx.globalAlpha = hasSelection ? 0.09 : 0.14;
+    ctx.fillStyle = colorById.get(String(point.cluster)) || '#7c9cff';
+    ctx.beginPath();
+    ctx.arc(screen.x, screen.y, baseRadius * 0.78, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (const point of points) {
+    const isSelected = !hasSelection || String(point.cluster) === selectedKey;
+    if (!isSelected) continue;
+    const screen = mapScreenPoint(point, geom, bounds);
+    const color = colorById.get(String(point.cluster)) || '#7c9cff';
+    ctx.globalAlpha = 0.16;
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(px, py, selected ? 10 : 6, 0, Math.PI * 2);
+    ctx.arc(screen.x, screen.y, baseRadius * 2.4, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = selected ? 0.95 : 0.12;
+    ctx.globalAlpha = state.mapHoverId === point.id ? 1 : 0.94;
     ctx.beginPath();
-    ctx.arc(px, py, selected ? 4.4 : 2.6, 0, Math.PI * 2);
+    ctx.arc(screen.x, screen.y, baseRadius, 0, Math.PI * 2);
     ctx.fill();
+    if (state.mapHoverId === point.id) {
+      ctx.globalAlpha = 0.95;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(screen.x, screen.y, baseRadius + 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
   ctx.globalAlpha = 1;
 }
 
-function handleAiMapClick(event) {
-  const data = state.aiMapData;
-  if (!data || !data.points.length) return;
-  const canvas = els.aiMapCanvas;
-  const rect = canvas.getBoundingClientRect();
-  const x = ((event.clientX - rect.left) / rect.width) * canvas.width;
-  const y = ((event.clientY - rect.top) / rect.height) * canvas.height;
-  const pad = 28;
-  const width = canvas.width - pad * 2;
-  const height = canvas.height - pad * 2;
+function mapPointAt(clientX, clientY) {
+  if (!els.mapCanvas || !state.aiMapData) return null;
+  const geom = sizeMapCanvas();
+  if (!geom) return null;
+  const rect = els.mapCanvas.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  const points = mapVisiblePoints();
+  if (!points.length) return null;
+  const bounds = mapBounds(points);
   let best = null;
-  let bestDistance = 13;
-  for (const point of data.points) {
-    if (state.aiMapSelected !== null && point.cluster !== state.aiMapSelected) continue;
-    const dx = pad + point.x * width - x;
-    const dy = pad + point.y * height - y;
-    const distance = Math.hypot(dx, dy);
-    if (distance < bestDistance) { best = point; bestDistance = distance; }
+  let bestDistance = 15;
+  for (const point of points) {
+    const screen = mapScreenPoint(point, geom, bounds);
+    const distance = Math.hypot(screen.x - x, screen.y - y);
+    if (distance < bestDistance) {
+      best = { point, screen };
+      bestDistance = distance;
+    }
   }
-  if (!best) return;
-  const ids = data.points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
-  const index = Math.max(0, ids.findIndex((item) => item.id === best.id));
-  els.aiMapDialog.close();
-  player.open(ids, index, { source: '语义地图' });
+  return best;
 }
 
-function playAiMapCluster() {
-  const data = state.aiMapData;
-  if (!data) return;
-  const pool = data.points
-    .filter((point) => state.aiMapSelected === null || point.cluster === state.aiMapSelected)
-    .map((point) => state.itemMap.get(point.id))
-    .filter(Boolean);
+function scheduleMapHover(clientX, clientY) {
+  if (mapHoverRaf) return;
+  mapHoverRaf = requestAnimationFrame(() => {
+    mapHoverRaf = 0;
+    updateMapHover(clientX, clientY);
+  });
+}
+
+function updateMapHover(clientX, clientY) {
+  if (state.type !== 'map' || els.mapView.hidden) return;
+  const hit = mapPointAt(clientX, clientY);
+  const nextId = hit ? hit.point.id : null;
+  if (nextId !== state.mapHoverId) {
+    state.mapHoverId = nextId;
+    drawMap();
+  }
+  if (!hit) {
+    if (els.mapTip) els.mapTip.hidden = true;
+    return;
+  }
+  showMapTip(hit);
+}
+
+function showMapTip(hit) {
+  const item = state.itemMap.get(hit.point.id);
+  if (!item || !els.mapTip || !els.mapStage) return;
+  const detail = item.kind === 'video'
+    ? (item.duration ? formatDuration(item.duration) : '视频')
+    : (item.width && item.height ? item.width + '×' + item.height : '图片');
+  els.mapTipName.textContent = item.name;
+  els.mapTipMeta.textContent = (item.kind === 'video' ? '视频' : '图片') + ' · ' + detail;
+  els.mapTip.hidden = false;
+  const stageRect = els.mapStage.getBoundingClientRect();
+  const tipWidth = els.mapTip.offsetWidth || 196;
+  const tipHeight = els.mapTip.offsetHeight || 150;
+  let left = hit.screen.x + 16;
+  if (left + tipWidth > stageRect.width - 8) left = hit.screen.x - tipWidth - 16;
+  left = clamp(left, 8, Math.max(8, stageRect.width - tipWidth - 8));
+  let top = hit.screen.y + 16;
+  if (top + tipHeight > stageRect.height - 8) top = hit.screen.y - tipHeight - 16;
+  top = clamp(top, 8, Math.max(8, stageRect.height - tipHeight - 8));
+  els.mapTip.style.left = left + 'px';
+  els.mapTip.style.top = top + 'px';
+  els.mapTipImg.removeAttribute('src');
+  getThumb(item, { priority: true }).then((url) => {
+    if (state.mapHoverId === item.id && url && els.mapTip && !els.mapTip.hidden) els.mapTipImg.src = url;
+  }).catch(() => {
+    if (state.mapHoverId === item.id && els.mapTip && !els.mapTip.hidden) els.mapTipImg.src = mediaUrl(item);
+  });
+}
+
+function hideMapTip(redraw = true) {
+  if (mapHoverRaf) { cancelAnimationFrame(mapHoverRaf); mapHoverRaf = 0; }
+  if (els.mapTip) els.mapTip.hidden = true;
+  const hadHover = state.mapHoverId !== null;
+  state.mapHoverId = null;
+  if (redraw && hadHover && state.type === 'map' && state.aiMapData) drawMap();
+}
+
+function handleMapPointerMove(event) {
+  if (!state.aiMapData || els.mapView.hidden) return;
+  if (mapDrag.active) {
+    const dx = event.clientX - mapDrag.startX;
+    const dy = event.clientY - mapDrag.startY;
+    if (Math.hypot(dx, dy) > 3) mapDrag.moved = true;
+    if (mapDrag.moved && state.mapScale > 1) {
+      state.mapPanX = mapDrag.panX + dx;
+      state.mapPanY = mapDrag.panY + dy;
+      clampMapPan();
+      drawMap();
+    }
+    return;
+  }
+  scheduleMapHover(event.clientX, event.clientY);
+}
+
+function handleMapPointerDown(event) {
+  if (event.button !== 0 || !state.aiMapData || els.mapView.hidden) return;
+  mapDrag.active = true;
+  mapDrag.moved = false;
+  mapDrag.startX = event.clientX;
+  mapDrag.startY = event.clientY;
+  mapDrag.panX = state.mapPanX;
+  mapDrag.panY = state.mapPanY;
+  mapDrag.pointerId = event.pointerId;
+  if (els.mapCanvas.setPointerCapture) {
+    try { els.mapCanvas.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+  }
+  els.mapCanvas.classList.add('is-dragging');
+  hideMapTip(false);
+}
+
+function handleMapPointerUp(event) {
+  if (!mapDrag.active) return;
+  const moved = mapDrag.moved;
+  mapDrag.active = false;
+  mapDrag.moved = false;
+  if (els.mapCanvas.classList) els.mapCanvas.classList.remove('is-dragging');
+  if (els.mapCanvas.releasePointerCapture && mapDrag.pointerId !== null) {
+    try { els.mapCanvas.releasePointerCapture(mapDrag.pointerId); } catch (err) { /* ignore */ }
+  }
+  mapDrag.pointerId = null;
+  if (!moved) openMapAt(event.clientX, event.clientY);
+}
+
+function clampMapPan() {
+  if (!els.mapCanvas) return;
+  const rect = els.mapCanvas.getBoundingClientRect();
+  const maxX = Math.max(0, (rect.width / 2) * (state.mapScale - 1));
+  const maxY = Math.max(0, (rect.height / 2) * (state.mapScale - 1));
+  state.mapPanX = clamp(state.mapPanX, -maxX, maxX);
+  state.mapPanY = clamp(state.mapPanY, -maxY, maxY);
+}
+
+function handleMapWheel(event) {
+  if (!state.aiMapData || els.mapView.hidden) return;
+  event.preventDefault();
+  if (!els.mapCanvas) return;
+  const rect = els.mapCanvas.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return;
+  const mx = event.clientX - rect.left;
+  const my = event.clientY - rect.top;
+  const cx = rect.width / 2;
+  const cy = rect.height / 2;
+  const oldScale = state.mapScale;
+  const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+  const nextScale = clamp(oldScale * factor, 1, 8);
+  if (Math.abs(nextScale - oldScale) < 0.001) {
+    if (oldScale === 1) { state.mapPanX = 0; state.mapPanY = 0; }
+    return;
+  }
+  const worldX = (mx - cx - state.mapPanX) / oldScale;
+  const worldY = (my - cy - state.mapPanY) / oldScale;
+  state.mapScale = nextScale;
+  state.mapPanX = mx - cx - worldX * nextScale;
+  state.mapPanY = my - cy - worldY * nextScale;
+  clampMapPan();
+  hideMapTip(false);
+  drawMap();
+}
+
+function resetMapView() {
+  state.mapScale = 1;
+  state.mapPanX = 0;
+  state.mapPanY = 0;
+  state.mapHoverId = null;
+  mapDrag.active = false;
+  mapDrag.moved = false;
+  if (els.mapTip) els.mapTip.hidden = true;
+  drawMap();
+}
+
+function openMapAt(clientX, clientY) {
+  const hit = mapPointAt(clientX, clientY);
+  if (!hit) return;
+  const points = mapVisiblePoints();
+  const ids = points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
+  if (!ids.length) return;
+  const index = Math.max(0, ids.findIndex((item) => item.id === hit.point.id));
+  closeTagPopover(0);
+  closeStackPopover(0);
+  player.open(ids, index, { source: '相似性地图' });
+}
+
+function playMapCluster() {
+  if (!state.aiMapData) return;
+  const points = mapVisiblePoints().filter((point) => state.aiMapSelected === null || String(point.cluster) === String(state.aiMapSelected));
+  const pool = points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
   if (!pool.length) { toast('这个簇里没有可播放的媒体', { type: 'error' }); return; }
   for (let index = pool.length - 1; index > 0; index -= 1) {
     const swap = Math.floor(Math.random() * (index + 1));
     [pool[index], pool[swap]] = [pool[swap], pool[index]];
   }
-  const label = state.aiMapSelected === null ? '全部' : (state.aiMapSelected < 0 ? '未聚类' : '簇');
-  els.aiMapDialog.close();
-  player.open(pool, 0, { source: '语义地图 · ' + label });
+  let label = '全部';
+  if (state.aiMapSelected !== null) {
+    if (String(state.aiMapSelected) === '-1') label = '未聚类';
+    else {
+      const index = mapClusters().filter((cluster) => cluster.id >= 0).findIndex((cluster) => String(cluster.id) === String(state.aiMapSelected));
+      label = '簇 ' + (index + 1);
+    }
+  }
+  player.open(pool, 0, { source: '相似性地图 · ' + label });
+}
+
+function hideMapLayer() {
+  if (!els.mapView) return;
+  els.mapView.hidden = true;
+  if (els.mapTip) els.mapTip.hidden = true;
+  if (mapHoverRaf) { cancelAnimationFrame(mapHoverRaf); mapHoverRaf = 0; }
+  state.mapHoverId = null;
+  mapDrag.active = false;
+  mapDrag.moved = false;
+  if (els.mapCanvas) els.mapCanvas.classList.remove('is-dragging');
 }
 
 async function clearWeakTags() {

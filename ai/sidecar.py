@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.18.4"
+VERSION = "0.18.5"
 
 
 def log_event(payload):
