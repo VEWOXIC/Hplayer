@@ -53,9 +53,9 @@ async function postJson(base, route, body) {
   return { status: response.status, data };
 }
 
-async function begin(base, group) {
+async function begin(base, group, options = {}) {
   const result = await postJson(base, '/api/import/upload/begin', {
-    groups: [group], sourceId: '', stack: true
+    groups: [group], sourceId: '', stack: true, dedupe: options.dedupe
   });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   return result.data.uploadId;
@@ -152,6 +152,14 @@ test('Telegram 分块上传 -> 写入 HolyPlayer 导入 -> 扫描并建立分组
   await chunk(base, secondId, 0, 0, 0, PNG);
   const secondFinish = await finish(base, secondId);
   assert.equal(secondFinish.status, 200, JSON.stringify(secondFinish.data));
+  assert.equal(secondFinish.data.job.skipped, 1, '默认应按文件指纹跳过重复上传');
+  await assert.rejects(fs.access(path.join(targetDir, 'telegram-demo-1 (1).png')));
+
+  const forcedId = await begin(base, firstGroup, { dedupe: false });
+  await chunk(base, forcedId, 0, 0, 0, PNG);
+  const forcedFinish = await finish(base, forcedId);
+  assert.equal(forcedFinish.status, 200, JSON.stringify(forcedFinish.data));
+  assert.equal(forcedFinish.data.job.imported, 1, '关闭查重后应强制再入库一份');
   await fs.access(path.join(targetDir, 'telegram-demo-1 (1).png'));
 
   const albumTitle = '测试相册';
@@ -171,20 +179,21 @@ test('Telegram 分块上传 -> 写入 HolyPlayer 导入 -> 扫描并建立分组
   assert.equal(albumStack.itemIds.length, 2);
 
   const splitTitle = '测试分块';
-  const splitGroup = fileGroup(splitTitle, [{ name: 'telegram-demo-split.png', bytes: PNG }]);
+  const splitBytes = Buffer.concat([PNG, Buffer.from('split')]);
+  const splitGroup = fileGroup(splitTitle, [{ name: 'telegram-demo-split.png', bytes: splitBytes }]);
   const splitId = await begin(base, splitGroup);
-  const splitHead = PNG.subarray(0, 40);
-  const splitTail = PNG.subarray(40);
+  const splitHead = splitBytes.subarray(0, 40);
+  const splitTail = splitBytes.subarray(40);
   const splitFirst = await chunk(base, splitId, 0, 0, 0, splitHead);
   assert.equal(splitFirst.status, 200, JSON.stringify(splitFirst.data));
   assert.equal(splitFirst.data.received, splitHead.length);
   const splitSecond = await chunk(base, splitId, 0, 0, splitHead.length, splitTail);
   assert.equal(splitSecond.status, 200, JSON.stringify(splitSecond.data));
-  assert.equal(splitSecond.data.received, PNG.length);
+  assert.equal(splitSecond.data.received, splitBytes.length);
   const splitFinish = await finish(base, splitId);
   assert.equal(splitFinish.status, 200, JSON.stringify(splitFinish.data));
   const splitSaved = await fs.readFile(path.join(sourceDir, 'HolyPlayer 导入', splitTitle, 'telegram-demo-split.png'));
-  assert.deepEqual(splitSaved, PNG);
+  assert.deepEqual(splitSaved, splitBytes);
 
   const badOffsetId = await begin(base, fileGroup('测试位置', [{ name: 'telegram-demo-3.png', bytes: PNG }]));
   const badOffset = await chunk(base, badOffsetId, 0, 0, 5, PNG);

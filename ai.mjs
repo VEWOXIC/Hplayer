@@ -417,6 +417,10 @@ export function createAIService(options = {}) {
     return request('/map', payload, 180000);
   }
 
+  async function duplicates(payload = {}) {
+    return request('/duplicates', payload, 120000);
+  }
+
   function installInfo() {
     return { ...packInfo(), installRunning: !!installChild, installLog: installLog.slice(-4000) };
   }
@@ -462,6 +466,7 @@ export function createAIService(options = {}) {
     searchStream,
     similar,
     map,
+    duplicates,
     installInfo,
     install
   };

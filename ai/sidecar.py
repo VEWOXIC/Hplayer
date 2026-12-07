@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.18.3"
+VERSION = "0.18.4"
 
 
 def log_event(payload):
@@ -1183,6 +1183,71 @@ class Service:
             items.append({"id": other, "score": round(float(scores[int(pos)]), 5)})
         return {"ok": True, "id": media_id, "items": items[:limit]}
 
+    def duplicates(self, payload):
+        threshold = float(payload.get("threshold") or 0.998)
+        threshold = max(0.5, min(0.9999, threshold))
+        ids, mat, meta = self.store.all_vectors(self.model_key)
+        total = len(ids)
+        if total < 2:
+            return {"ok": True, "total": total, "threshold": threshold, "groups": []}
+        parent = list(range(total))
+        best = [0.0] * total
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a, b):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        chunk = 512
+        for start in range(0, total, chunk):
+            end = min(total, start + chunk)
+            sims = mat[start:end] @ mat.T
+            for offset in range(end - start):
+                row = start + offset
+                cols = np.where(sims[offset] >= threshold)[0]
+                for col in cols:
+                    other = int(col)
+                    if other <= row:
+                        continue
+                    score = float(sims[offset, other])
+                    if score > best[row]:
+                        best[row] = score
+                    if score > best[other]:
+                        best[other] = score
+                    union(row, other)
+        buckets = {}
+        for index in range(total):
+            buckets.setdefault(find(index), []).append(index)
+        groups = []
+        for members in buckets.values():
+            if len(members) < 2:
+                continue
+            members.sort(key=lambda index: best[index], reverse=True)
+            score = max(best[index] for index in members)
+            items = []
+            for index in members[:80]:
+                info = meta.get(ids[index], {})
+                items.append({
+                    "id": ids[index],
+                    "score": round(float(best[index]), 5),
+                    "kind": info.get("kind", ""),
+                    "duration": info.get("duration", 0),
+                })
+            groups.append({
+                "id": "dup_" + str(len(groups) + 1),
+                "score": round(float(score), 5),
+                "size": len(members),
+                "items": items,
+            })
+        groups.sort(key=lambda group: (-group["size"], -group["score"]))
+        return {"ok": True, "total": total, "threshold": threshold, "groups": groups[:200]}
+
     def map_data(self, payload):
         ids, mat, meta = self.store.all_vectors(self.model_key)
         if len(ids) < 3:
@@ -1357,6 +1422,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, SERVICE.similar(body))
             if path == "/map":
                 return self._json(200, SERVICE.map_data(body))
+            if path == "/duplicates":
+                return self._json(200, SERVICE.duplicates(body))
             if path == "/prune":
                 ids = body.get("ids") or []
                 SERVICE.store.delete_media(ids)

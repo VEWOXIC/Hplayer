@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.18.3';
+const VERSION = '0.18.4';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -31,6 +31,8 @@ const URL_BASE = 'http://127.0.0.1:' + PORT;
 const MAX_DEPTH = 24;
 const MAX_JSON_BODY = 2 * 1024 * 1024;
 const MAX_THUMB_BODY = 2 * 1024 * 1024;
+const MAX_FULL_FINGERPRINT_BYTES = 64 * 1024 * 1024;
+const FINGERPRINT_SAMPLE_BYTES = 1024 * 1024;
 const THUMB_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const META_VERSION = 4;
 
@@ -100,6 +102,7 @@ const DEFAULT_SETTINGS = {
   showBlocked: false,
   privacyMode: false,
   backgroundMode: true,
+  dedupeOnImport: true,
   random: { ...DEFAULT_RANDOM },
   ai: {
     enabled: false,
@@ -364,6 +367,7 @@ function normalizeState(raw) {
   merged.settings.random = deepMerge({ ...DEFAULT_RANDOM }, merged.settings.random || {});
   merged.settings.ai = deepMerge({ ...DEFAULT_SETTINGS.ai }, merged.settings.ai || {});
   merged.settings.privacyMode = !!merged.settings.privacyMode;
+  merged.settings.dedupeOnImport = merged.settings.dedupeOnImport !== false;
   merged.settings.gridLayout = merged.settings.gridLayout === 'flow' ? 'flow' : 'grid';
   merged.settings.ai.enabled = !!merged.settings.ai.enabled;
   merged.settings.ai.indexImages = merged.settings.ai.indexImages !== false;
@@ -2371,8 +2375,10 @@ function importJobPublic(job) {
     bytesTotal: job.bytesTotal,
     imported: job.imported,
     failed: job.failed,
+    skipped: job.skipped || 0,
     grouped: job.grouped || 0,
     failedNames: Array.isArray(job.failedNames) ? job.failedNames.slice(0, 20) : [],
+    skippedNames: Array.isArray(job.skippedNames) ? job.skippedNames.slice(0, 20) : [],
     error: job.error,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
@@ -2472,6 +2478,10 @@ async function beginUploadJob(body) {
     bytesTotal,
     imported: 0,
     failed: 0,
+    skipped: 0,
+    failedNames: [],
+    skippedNames: [],
+    dedupe: body.dedupe !== false && state.settings.dedupeOnImport !== false,
     error: '',
     startedAt: nowMs(),
     finishedAt: 0,
@@ -2566,6 +2576,100 @@ async function moveUploadedFile(src, dest) {
   }
 }
 
+const fingerprintCache = new Map();
+
+async function mediaFingerprint(filePath, size) {
+  const stat = await fsp.stat(filePath);
+  const actualSize = Number(stat.size) || Number(size) || 0;
+  const cacheKey = filePath.toLowerCase() + '|' + actualSize + '|' + Math.round(stat.mtimeMs || 0);
+  const cached = fingerprintCache.get(cacheKey);
+  if (cached) return cached;
+  const hash = crypto.createHash('sha256');
+  hash.update('holyplayer-fingerprint-v1\0' + actualSize + '\0');
+  const handle = await fsp.open(filePath, 'r');
+  try {
+    const sample = Buffer.alloc(Math.min(FINGERPRINT_SAMPLE_BYTES, Math.max(1, actualSize)));
+    if (actualSize <= MAX_FULL_FINGERPRINT_BYTES) {
+      let position = 0;
+      while (position < actualSize) {
+        const length = Math.min(sample.length, actualSize - position);
+        const result = await handle.read(sample, 0, length, position);
+        if (!result.bytesRead) break;
+        hash.update(sample.subarray(0, result.bytesRead));
+        position += result.bytesRead;
+      }
+    } else {
+      const offsets = [0, Math.max(0, Math.floor((actualSize - sample.length) / 2)), Math.max(0, actualSize - sample.length)];
+      for (const offset of [...new Set(offsets)]) {
+        hash.update('offset:' + offset + '\0');
+        const result = await handle.read(sample, 0, sample.length, offset);
+        if (result.bytesRead) hash.update(sample.subarray(0, result.bytesRead));
+      }
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
+  const value = hash.digest('hex');
+  fingerprintCache.set(cacheKey, value);
+  while (fingerprintCache.size > 4000) fingerprintCache.delete(fingerprintCache.keys().next().value);
+  return value;
+}
+
+async function createImportDedupe(sourceId, enabled) {
+  const dedupe = {
+    enabled: !!enabled,
+    seen: new Map(),
+    bySize: new Map(),
+    sourceId: sourceId || ''
+  };
+  if (!dedupe.enabled) return dedupe;
+  const items = (currentLibrary && Array.isArray(currentLibrary.items)) ? currentLibrary.items : [];
+  for (const item of items) {
+    if (!item || item.sourceId !== sourceId) continue;
+    const size = Number(item.size) || 0;
+    if (!size) continue;
+    if (!dedupe.bySize.has(size)) dedupe.bySize.set(size, []);
+    dedupe.bySize.get(size).push({ path: item.path, size });
+  }
+  return dedupe;
+}
+
+async function importDuplicateOf(dedupe, filePath, size, label) {
+  if (!dedupe || !dedupe.enabled) return null;
+  const actualSize = Number(size) || 0;
+  if (!actualSize) return null;
+  let fingerprint;
+  try {
+    fingerprint = await mediaFingerprint(filePath, actualSize);
+  } catch (err) {
+    return null;
+  }
+  const seen = dedupe.seen.get(fingerprint);
+  if (seen) return seen;
+  const lowerPath = path.resolve(filePath).toLowerCase();
+  const candidates = dedupe.bySize.get(actualSize) || [];
+  for (const candidate of candidates) {
+    if (path.resolve(candidate.path).toLowerCase() === lowerPath) {
+      const self = { path: candidate.path, name: path.basename(candidate.path) };
+      dedupe.seen.set(fingerprint, self);
+      return self;
+    }
+    let candidateFingerprint;
+    try {
+      candidateFingerprint = await mediaFingerprint(candidate.path, actualSize);
+    } catch (err) {
+      continue;
+    }
+    if (candidateFingerprint === fingerprint) {
+      const hit = { path: candidate.path, name: path.basename(candidate.path) };
+      dedupe.seen.set(fingerprint, hit);
+      return hit;
+    }
+  }
+  dedupe.seen.set(fingerprint, { path: filePath, name: label || path.basename(filePath) });
+  return null;
+}
+
 async function applyImportStacking(job, importedGroups) {
   if (!job.stack) return;
   let added = 0;
@@ -2603,6 +2707,7 @@ async function finishUploadJob(job) {
   await fsp.mkdir(root, { recursive: true });
   job.phase = 'saving';
   broadcast({ type: 'import-progress', job: importJobPublic(job) });
+  const dedupe = await createImportDedupe(job.sourceId, job.dedupe);
   const importedGroups = [];
   for (let gi = 0; gi < job.groups.length; gi += 1) {
     if (job.cancelled) throw new Error('已取消');
@@ -2624,6 +2729,19 @@ async function finishUploadJob(job) {
       }
       const dest = uniquePath(dir, name);
       await moveUploadedFile(file.tmpPath, dest);
+      let duplicate = null;
+      try {
+        duplicate = await importDuplicateOf(dedupe, dest, file.received || file.size, file.name);
+      } catch (err) {
+        duplicate = null;
+      }
+      if (duplicate) {
+        await fsp.rm(dest, { force: true }).catch(() => {});
+        job.skipped += 1;
+        job.skippedNames.push(file.name);
+        broadcast({ type: 'import-progress', job: importJobPublic(job) });
+        continue;
+      }
       job.imported += 1;
       destinations.push(dest);
       broadcast({ type: 'import-progress', job: importJobPublic(job) });
@@ -2748,8 +2866,11 @@ async function startLocalImportJob(body) {
     bytesTotal: totalBytes,
     imported: 0,
     failed: 0,
+    skipped: 0,
     grouped: 0,
     failedNames: [],
+    skippedNames: [],
+    dedupe: body.dedupe !== false && state.settings.dedupeOnImport !== false,
     error: '',
     startedAt: now,
     finishedAt: 0,
@@ -2790,11 +2911,25 @@ async function runLocalImportJob(job) {
     await fsp.mkdir(job.destDir, { recursive: true });
     broadcast({ type: 'import-progress', job: importJobPublic(job) });
     const destBySource = new Map();
+    const dedupe = await createImportDedupe(job.sourceId, job.dedupe);
     for (let index = 0; index < job.groups[0].files.length; index += 1) {
       if (job.cancelled) throw new Error('已取消');
       const file = job.groups[0].files[index];
       job.fileIndex = index;
       job.current = file.name;
+      let duplicate = null;
+      try {
+        duplicate = await importDuplicateOf(dedupe, file.srcPath, file.size, file.name);
+      } catch (err) {
+        duplicate = null;
+      }
+      if (duplicate) {
+        job.skipped += 1;
+        job.skippedNames.push(file.name);
+        job.bytesDone += Number(file.size) || 0;
+        broadcast({ type: 'import-progress', job: importJobPublic(job) });
+        continue;
+      }
       const name = safeFilename(file.name || 'media', 'media');
       const dest = uniquePath(job.destDir, name);
       try {
@@ -2812,7 +2947,7 @@ async function runLocalImportJob(job) {
       job.bytesDone += Number(file.size) || 0;
       broadcast({ type: 'import-progress', job: importJobPublic(job) });
     }
-    if (!job.imported) throw new Error('所有文件都拷贝失败');
+    if (!job.imported && !job.skipped) throw new Error('所有文件都拷贝失败');
     if (job.cancelled) throw new Error('已取消');
 
     job.phase = 'scanning';
@@ -2886,6 +3021,7 @@ async function runImportJob(job, groups) {
   job.fileCount = groups.reduce((sum, group) => sum + group.files.length, 0);
   job.bytesTotal = groups.reduce((sum, group) => sum + group.files.reduce((inner, file) => inner + (Number(file.size) || 0), 0), 0);
   broadcast({ type: 'import-start', job: importJobPublic(job) });
+  const dedupe = await createImportDedupe(job.sourceId, job.dedupe);
   const importedGroups = [];
   for (let gi = 0; gi < groups.length; gi += 1) {
     if (job.cancelled) throw new Error('已取消');
@@ -2911,8 +3047,21 @@ async function runImportJob(job, groups) {
           if (total && (!job.bytesTotal || job.bytesTotal < job.bytesDone)) job.bytesTotal = job.bytesDone;
         }
       });
-      job.imported += 1;
       job.bytesDone = before + result.bytes;
+      let duplicate = null;
+      try {
+        duplicate = await importDuplicateOf(dedupe, dest, result.bytes, file.name);
+      } catch (err) {
+        duplicate = null;
+      }
+      if (duplicate) {
+        await fsp.rm(dest, { force: true }).catch(() => {});
+        job.skipped += 1;
+        job.skippedNames.push(file.name);
+        broadcast({ type: 'import-progress', job: importJobPublic(job) });
+        continue;
+      }
+      job.imported += 1;
       destinations.push(dest);
       broadcast({ type: 'import-progress', job: importJobPublic(job) });
     }
@@ -2931,7 +3080,7 @@ async function runImportJob(job, groups) {
   return job;
 }
 
-function startImportJob(groups, sourceId, stack) {
+function startImportJob(groups, sourceId, stack, dedupe) {
   if (importJob && importJob.status === 'running') throw new Error('已有导入任务正在进行');
   const source = sourceById(sourceId) || state.sources.find((candidate) => candidate.enabled);
   if (!source) throw new Error('请先添加一个媒体源');
@@ -2950,6 +3099,10 @@ function startImportJob(groups, sourceId, stack) {
     bytesTotal: 0,
     imported: 0,
     failed: 0,
+    skipped: 0,
+    failedNames: [],
+    skippedNames: [],
+    dedupe: dedupe !== false && state.settings.dedupeOnImport !== false,
     error: '',
     startedAt: nowMs(),
     finishedAt: 0,
@@ -3146,7 +3299,7 @@ async function handleApi(req, res, pathname, url) {
       }
     }
     try {
-      const job = startImportJob(groups, String(body.sourceId || ''), body.stack !== false);
+      const job = startImportJob(groups, String(body.sourceId || ''), body.stack !== false, body.dedupe !== false);
       return sendJson(res, 200, { ok: true, job: importJobPublic(job) });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
@@ -3701,6 +3854,15 @@ async function handleApi(req, res, pathname, url) {
     try {
       const result = await ai.similar({ id: String(body.id || ''), limit: body.limit });
       if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法查找相似媒体' });
+      return sendJson(res, 200, result);
+    } catch (err) { return sendJson(res, 400, { error: err.message }); }
+  }
+  if (pathname === '/api/ai/duplicates' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
+    try {
+      const result = await ai.duplicates({ threshold: body.threshold });
+      if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法检查重复媒体' });
       return sendJson(res, 200, result);
     } catch (err) { return sendJson(res, 400, { error: err.message }); }
   }

@@ -2605,7 +2605,20 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   border: 1px solid var(--line); border-radius: 10px; background: rgba(0,0,0,.28);
   color: var(--muted); font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap;
 }
-.ai-index-box, .ai-search-box, .ai-map-entry { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.ai-index-box, .ai-search-box, .ai-map-entry, .ai-dup-entry { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.ai-dup-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.ai-dup-results { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; max-height: 330px; overflow: auto; }
+.ai-dup-group { padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.018); }
+.ai-dup-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ai-dup-head strong { font-size: 12px; }
+.ai-dup-head span { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ai-dup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
+.ai-dup-card { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.ai-dup-card img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 7px; background: var(--surface-2); }
+.ai-dup-card strong { display: block; margin-top: 4px; font-size: 10.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-dup-card span { display: block; margin-top: 1px; font-size: 9.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-dup-card:hover img { outline: 1px solid var(--accent); }
+.import-dedupe { margin: 8px 0 2px; }
 .ai-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .ai-section-head strong { display: block; font-size: 13px; }
 .ai-section-head span { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); }

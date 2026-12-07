@@ -267,7 +267,7 @@ function cacheEls() {
     'scanFolderBtn', 'recentFolders', 'sourcesDialog', 'sourceList', 'addSourceBtn', 'rescanSourcesBtn',
     'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress', 'sourcesImportBtn',
     'leftDockBtn', 'rightDockBtn',
-    'importBtn', 'importDialog', 'importDialogTitle', 'importUrlInput', 'importSourceSelect', 'importStack', 'importResolveBtn',
+    'importBtn', 'importDialog', 'importDialogTitle', 'importUrlInput', 'importSourceSelect', 'importStack', 'importDedupe', 'importResolveBtn',
     'importPreview', 'importProgress', 'importBarFill', 'importProgressText', 'importCancelBtn', 'importStartBtn',
     'importLinkPane', 'importLocalPane', 'sourcesLocalBtn', 'localPickBtn', 'localPickSummary', 'localSourceSelect',
     'localNotice', 'localGroups', 'localFilesToolbar', 'localSelectAll', 'localGroupBtn', 'localUngroupBtn',
@@ -288,6 +288,7 @@ function cacheEls() {
     'aiBtn', 'aiDialog', 'aiStatusDot', 'aiStatusTitle', 'aiStatusText', 'aiEnableBtn', 'aiInstallBtn',
     'aiInstallLog', 'aiIndexCount', 'aiIndexBtn', 'aiReindexBtn', 'aiCancelIndexBtn', 'aiProgress', 'aiBarFill',
     'aiProgressText', 'aiSearchInput', 'aiSearchBtn', 'aiSearchResults', 'aiMapBtn',
+    'aiDupBtn', 'aiDupStatus', 'aiDupResults',
     'aiTagDialog', 'aiTagTitle', 'aiTagStats', 'aiTagHist', 'aiTagThreshold', 'aiTagThresholdValue',
     'aiTagWeight', 'aiTagWeightValue', 'aiTagWeightHint', 'aiTagAbove', 'aiTagPreviewList', 'aiTagApplyBtn',
     'aiMapDialog', 'aiMapCanvas', 'aiMapMeta', 'aiClusterList', 'aiMapRandomBtn', 'aiMapHint',
@@ -331,6 +332,7 @@ function bindUi() {
   els.importResolveBtn.addEventListener('click', () => resolveImport());
   els.importStartBtn.addEventListener('click', () => startImport());
   els.importCancelBtn.addEventListener('click', () => cancelImport());
+  if (els.importDedupe) els.importDedupe.addEventListener('change', () => setSetting('dedupeOnImport', els.importDedupe.checked, { quiet: true }));
   for (const button of $$('[data-import-mode]')) {
     button.addEventListener('click', () => setImportMode(button.getAttribute('data-import-mode')));
   }
@@ -396,6 +398,7 @@ function bindUi() {
     if (event.key === 'Enter') { event.preventDefault(); runAiSearch(); }
   });
   els.aiMapBtn.addEventListener('click', () => openAiMap());
+  if (els.aiDupBtn) els.aiDupBtn.addEventListener('click', () => runAiDuplicates());
   els.aiTagThreshold.addEventListener('input', () => scheduleAiTagPreview());
   els.aiTagWeight.addEventListener('input', () => {
     state.aiTagVisualWeight = clamp(Number(els.aiTagWeight.value) / 100, 0, 1);
@@ -3170,6 +3173,7 @@ function applyAiStatusUi() {
   els.aiCancelIndexBtn.hidden = !jobRunning;
   els.aiSearchBtn.disabled = !enabled || !installed || checking;
   els.aiMapBtn.disabled = !enabled || !installed || checking;
+  if (els.aiDupBtn) els.aiDupBtn.disabled = !enabled || !installed || checking;
   if (els.playerSimilarBtn) els.playerSimilarBtn.hidden = !(enabled && installed);
 
   if (jobRunning) {
@@ -3561,6 +3565,82 @@ function renderSimilarResults(sourceItem, rows) {
       else if (item.kind === 'image') img.src = mediaUrl(item);
     }).catch(() => { if (item.kind === 'image') img.src = mediaUrl(item); });
     els.similarList.append(card);
+  });
+}
+
+async function runAiDuplicates() {
+  if (!els.aiDupBtn) return;
+  if (!aiEnabled()) { toast('请先在设置里开启 AI 语义模块', { type: 'error' }); return; }
+  if (!aiInstalled()) { toast('请先在 AI 语义面板里安装运行环境和模型', { type: 'error' }); return; }
+  const label = els.aiDupBtn.textContent;
+  els.aiDupBtn.disabled = true;
+  els.aiDupBtn.textContent = '正在检查…';
+  els.aiDupStatus.textContent = '正在比较已索引媒体的画面向量…';
+  els.aiDupResults.replaceChildren();
+  try {
+    const data = await api('/api/ai/duplicates', { body: { threshold: 0.998 } });
+    const groups = (data.groups || [])
+      .map((group) => ({
+        ...group,
+        items: (group.items || []).filter(aiRowVisible)
+      }))
+      .filter((group) => group.items.length >= 2);
+    const total = groups.reduce((sum, group) => sum + group.items.length, 0);
+    if (!groups.length) {
+      els.aiDupStatus.textContent = '没有找到足够相似的重复媒体。';
+      return;
+    }
+    els.aiDupStatus.textContent = '找到 ' + groups.length + ' 组重复 · 共 ' + total + ' 项 · 阈值 ' + (Math.round((data.threshold || 0.998) * 1000) / 10) + '%';
+    renderAiDuplicateGroups(groups);
+  } catch (err) {
+    els.aiDupStatus.textContent = err.message || '检查重复媒体失败';
+    toast(err.message || '检查重复媒体失败', { type: 'error', duration: 5000 });
+  } finally {
+    els.aiDupBtn.textContent = label || '检查重复媒体';
+    els.aiDupBtn.disabled = !aiEnabled() || !aiInstalled();
+  }
+}
+
+function renderAiDuplicateGroups(groups) {
+  if (!els.aiDupResults) return;
+  els.aiDupResults.replaceChildren();
+  groups.forEach((group, groupIndex) => {
+    const entries = group.items
+      .map((row) => ({ row, item: state.itemMap.get(row.id) }))
+      .filter((entry) => entry.item);
+    if (entries.length < 2) return;
+    const block = el('section', 'ai-dup-group');
+    const head = el('div', 'ai-dup-head');
+    head.append(el('strong', '', '组 ' + (groupIndex + 1)));
+    head.append(el('span', '', entries.length + ' 项 · 相似度 ' + Math.round((group.score || 0) * 100) + '%'));
+    block.append(head);
+    const grid = el('div', 'ai-dup-grid');
+    const playlist = entries.map((entry) => entry.item);
+    entries.forEach(({ row, item }, index) => {
+      const card = el('button', 'ai-dup-card');
+      card.type = 'button';
+      card.title = item.path;
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      card.append(img);
+      card.append(el('strong', '', item.name));
+      const bits = [item.kind === 'video' ? '视频' : '图片'];
+      if (typeof row.score === 'number') bits.push(Math.round(row.score * 100) + '%');
+      card.append(el('span', '', bits.join(' · ')));
+      card.addEventListener('click', () => {
+        if (els.aiDialog.open) els.aiDialog.close();
+        player.open(playlist, index, { source: '自动查重 · 组 ' + (groupIndex + 1) });
+      });
+      getThumb(item).then((url) => {
+        if (url && card.isConnected) img.src = url;
+        else if (item.kind === 'image') img.src = mediaUrl(item);
+      }).catch(() => { if (item.kind === 'image') img.src = mediaUrl(item); });
+      grid.append(card);
+    });
+    block.append(grid);
+    els.aiDupResults.append(block);
   });
 }
 
@@ -5864,6 +5944,7 @@ function openImportDialog(mode) {
   syncLeftSidebarTabs('import');
   openSideDialog(els.importDialog);
   setImportMode(mode || state.localImportMode || 'link');
+  if (els.importDedupe) els.importDedupe.checked = state.settings.dedupeOnImport !== false;
   renderImportSources();
   renderLocalImportFiles();
   if (state.localImportMode === 'link') els.importUrlInput.focus();
@@ -6112,7 +6193,8 @@ async function startLocalImport() {
       body: {
         sourceId,
         paths: state.localImportFiles.map((file) => file.path),
-        groups
+        groups,
+        dedupe: els.importDedupe ? els.importDedupe.checked : true
       }
     });
     state.importJob = data.job;
@@ -6206,11 +6288,12 @@ function updateImportProgress(job) {
   if (status === 'done') {
     if (job.mode === 'local') {
       const bits = ['入库完成：' + job.imported + ' 个文件'];
+      if (job.skipped) bits.push('跳过 ' + job.skipped + ' 个重复');
       if (job.grouped) bits.push('形成 ' + job.grouped + ' 个分组');
       if (job.failed) bits.push('失败 ' + job.failed + ' 个');
       text = bits.join(' · ');
     } else {
-      text = '导入完成：' + job.imported + ' 个文件' + (job.stack ? '，已按来源归拢分组' : '');
+      text = '导入完成：' + job.imported + ' 个文件' + (job.skipped ? '，跳过 ' + job.skipped + ' 个重复' : '') + (job.stack ? '，已按来源归拢分组' : '');
     }
   } else if (status === 'error') {
     text = '导入失败：' + (job.error || '未知错误');
@@ -6253,11 +6336,12 @@ function applyImportOutcome(job, data) {
     state.importNotified = true;
     if (job.mode === 'local') {
       const bits = ['入库完成：' + job.imported + ' 个文件'];
+      if (job.skipped) bits.push('跳过 ' + job.skipped + ' 个重复');
       if (job.grouped) bits.push('形成 ' + job.grouped + ' 个分组');
       if (job.failed) bits.push('失败 ' + job.failed + ' 个');
       toast(bits.join(' · '), { duration: 3800 });
     } else {
-      toast('导入完成：' + job.imported + ' 个文件', { duration: 3200 });
+      toast('导入完成：' + job.imported + ' 个文件' + (job.skipped ? '，跳过 ' + job.skipped + ' 个重复' : ''), { duration: 3200 });
     }
   } else if (job.status === 'error' && !state.importNotified) {
     state.importNotified = true;
@@ -6295,7 +6379,7 @@ async function startImport() {
   els.importStartBtn.disabled = true;
   try {
     const data = await api('/api/import/start', {
-      body: { resolveId: state.importResolve.resolveId, sourceId, stack: els.importStack.checked }
+      body: { resolveId: state.importResolve.resolveId, sourceId, stack: els.importStack.checked, dedupe: els.importDedupe ? els.importDedupe.checked : true }
     });
     state.importJob = data.job;
     state.importNotified = false;

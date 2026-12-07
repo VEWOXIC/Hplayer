@@ -210,7 +210,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.18.3</span>
+        <span id="versionLabel" class="version">v0.18.4</span>
       </div>
     </footer>
   </div>
@@ -261,6 +261,7 @@
         <button type="button" class="active" data-import-mode="link">链接导入</button>
         <button type="button" data-import-mode="local">本地文件</button>
       </div>
+      <label class="check-line import-dedupe"><input id="importDedupe" type="checkbox" checked><span>导入时自动查重（文件指纹）</span></label>
       <div id="importLinkPane" class="import-pane">
         <p class="modal-desc">粘贴 Gofile 目录、X / Twitter、Twiclip 视频页、Telegram 公开频道（t.me/s/频道名）或帖子，或图片、视频直链。HolyPlayer 会下载到所选媒体源，同一目录、相册或同一条消息里的多个文件默认归拢为一个分组。已登录的 Telegram 私有聊天请在 web.telegram.org 用浏览器插件「收集当前媒体」。</p>
         <textarea id="importUrlInput" class="input import-links" rows="5" spellcheck="false" placeholder="每行一个链接，例如：&#10;https://gofile.io/d/xxxxxx&#10;https://x.com/user/status/123456789&#10;https://t.me/s/telegram&#10;https://t.me/telegram/452&#10;https://twiclip.app/?clip=xxxxxxxx-xxxx-xxxx"></textarea>
@@ -470,6 +471,12 @@
       <section class="ai-map-entry">
         <div><strong>语义地图</strong><span>按画面相似度把媒体铺成一张图，圈选后可以直接随机播放。</span></div>
         <button id="aiMapBtn" type="button" class="btn btn-ghost btn-sm">生成语义地图</button>
+      </section>
+      <section class="ai-dup-entry">
+        <div class="ai-section-head"><div><strong>自动查重</strong><span>用已建立的语义向量找出画面重复的媒体，不会删除任何文件。</span></div></div>
+        <div class="ai-dup-actions"><button id="aiDupBtn" type="button" class="btn btn-ghost btn-sm">检查重复媒体</button></div>
+        <p id="aiDupStatus" class="hint"></p>
+        <div id="aiDupResults" class="ai-dup-results"></div>
       </section>
       <div class="modal-foot"><span class="hint">模型、索引和标签全部保存在本机</span><button class="btn btn-primary" value="close">完成</button></div>
     </form>
