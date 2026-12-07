@@ -61,6 +61,7 @@ const state = {
   mediaStats: {},
   tags: [],
   itemTags: {},
+  trash: [],
   tagFilterIds: [],
   tagFilterMode: 'or',
   tagColor: TAG_COLORS[0],
@@ -198,6 +199,7 @@ const mapDrag = { active: false, moved: false, startX: 0, startY: 0, panX: 0, pa
 let mapHoverRaf = 0;
 let mapThumbRaf = 0;
 let map3dFit = 1;
+let map3dFitKey = '';
 const mapThumbCache = new Map();
 const mapThumbQueue = [];
 let mapThumbLoading = 0;
@@ -208,6 +210,9 @@ let mapPreviewItem = null;
 let mapPreviewHit = null;
 let hoverStageItem = null;
 let similarRequestToken = 0;
+const activeTasks = new Map();
+let cardMenuEntry = null;
+let taskCenterOpen = false;
 let similarDrawerHome = null;
 let cardDetail = null;
 let cardDetailEntry = null;
@@ -326,7 +331,11 @@ function cacheEls() {
     'mapSearchForm', 'mapSearchInput', 'mapMode', 'mapPreview', 'mapPreviewMedia', 'mapPreviewName', 'mapPreviewBadge',
     'mapSearchResults', 'mapResultsTitle', 'mapResultsMeta', 'mapResultsList', 'mapResultsClose',
     'playerSimilarBtn', 'similarDrawer', 'similarMeta', 'similarList', 'similarEmpty', 'similarCloseBtn',
-    'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
+    'settingAiEnabled', 'settingAiStatus', 'aiManageBtn',
+    'trashBtn', 'trashCount', 'trashDialog', 'trashMeta', 'trashList', 'trashEmpty',
+    'trashFootHint', 'trashRestoreAllBtn', 'trashEmptyBtn',
+    'taskCenterBtn', 'taskCenterLabel', 'taskCenterCount', 'taskCenterPanel',
+    'taskCenterList', 'taskCenterEmpty', 'taskCenterClose', 'cardMenu'
   ].forEach((id) => { els[id] = document.getElementById(id); });
 }
 
@@ -417,6 +426,29 @@ function bindUi() {
   els.showBlockedBtn.addEventListener('click', () => setSetting('showBlocked', !state.settings.showBlocked));
   els.privacyBtn.addEventListener('click', () => setSetting('privacyMode', !state.settings.privacyMode));
   els.tagsBtn.addEventListener('click', () => openTagsDialog());
+  els.trashBtn.addEventListener('click', () => openTrashDialog());
+  els.trashRestoreAllBtn.addEventListener('click', () => restoreTrash(state.trash.map((entry) => entry.id)));
+  els.trashEmptyBtn.addEventListener('click', () => emptyTrash());
+  els.taskCenterBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleTaskCenter();
+  });
+  els.taskCenterClose.addEventListener('click', () => closeTaskCenter());
+  els.taskCenterPanel.addEventListener('click', (event) => event.stopPropagation());
+  els.cardMenu.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-menu]');
+    if (!button) return;
+    handleCardMenu(button.dataset.menu);
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!els.cardMenu.hidden && !els.cardMenu.contains(event.target)) hideCardMenu();
+    if (!els.taskCenterPanel.hidden
+      && !els.taskCenterPanel.contains(event.target)
+      && !els.taskCenterBtn.contains(event.target)) closeTaskCenter();
+  });
+  window.addEventListener('blur', hideCardMenu);
+  window.addEventListener('resize', hideCardMenu);
+  els.main.addEventListener('scroll', hideCardMenu, { passive: true });
   els.aiBtn.addEventListener('click', () => openAiDialog());
   if (els.similarCloseBtn) els.similarCloseBtn.addEventListener('click', () => closeSimilarDrawer());
   document.addEventListener('fullscreenchange', placeSimilarDrawer);
@@ -820,6 +852,8 @@ function bindUi() {
 }
 
 function handleGlobalKey(event) {
+  if (event.key === 'Escape' && !els.cardMenu.hidden) { event.preventDefault(); hideCardMenu(); return; }
+  if (event.key === 'Escape' && !els.taskCenterPanel.hidden) { event.preventDefault(); closeTaskCenter(); return; }
   if (event.key === 'Escape' && els.similarDrawer && !els.similarDrawer.hidden) {
     event.preventDefault();
     closeSimilarDrawer();
@@ -837,7 +871,7 @@ function handleGlobalKey(event) {
   if (event.key === 'Escape' && cardDetail && !cardDetail.hidden) { event.preventDefault(); closeCardDetail(); return; }
   if (event.key === 'Escape' && stackPopover && !stackPopover.hidden) { event.preventDefault(); closeStackPopover(); return; }
   if (event.key === 'Escape') {
-    const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog, els.sourcesDialog, els.importDialog].find((dialog) => dialog && dialog.open);
+    const sideDialog = [els.tagsDialog, els.aiDialog, els.aiTagDialog, els.sourcesDialog, els.importDialog, els.trashDialog].find((dialog) => dialog && dialog.open);
     if (sideDialog) { event.preventDefault(); sideDialog.close(); return; }
   }
   if (event.key === 'Escape' && document.querySelector('dialog[open]')) return;
@@ -913,7 +947,9 @@ function applyServerState(serverState) {
   state.mediaStats = serverState.mediaStats && typeof serverState.mediaStats === 'object' ? serverState.mediaStats : {};
   state.tags = Array.isArray(serverState.tags) ? serverState.tags.slice() : [];
   state.itemTags = serverState.itemTags && typeof serverState.itemTags === 'object' ? serverState.itemTags : {};
+  state.trash = Array.isArray(serverState.trash) ? serverState.trash.slice() : [];
   pruneTagFilter();
+  renderTrashCount();
   state.settings = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), serverState.settings || {});
   state.settings.random = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.random)), (serverState.settings && serverState.settings.random) || {});
   state.settings.ai = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS.ai)), (serverState.settings && serverState.settings.ai) || {});
@@ -924,6 +960,373 @@ function applyServerState(serverState) {
   setTheme(state.settings.theme);
   updateFolderLabel();
   updateWatchStatus();
+}
+
+
+function registerTask(id, patch = {}) {
+  const previous = activeTasks.get(id) || {};
+  const next = {
+    id,
+    title: '任务',
+    detail: '',
+    status: 'running',
+    done: 0,
+    total: 0,
+    indeterminate: false,
+    startedAt: previous.startedAt || Date.now(),
+    updatedAt: Date.now(),
+    ...patch
+  };
+  if (previous.removeTimer) clearTimeout(previous.removeTimer);
+  next.removeTimer = 0;
+  activeTasks.set(id, next);
+  renderTaskCenter();
+  return next;
+}
+
+function updateTask(id, patch = {}) {
+  const task = activeTasks.get(id);
+  if (!task) return registerTask(id, patch);
+  Object.assign(task, patch, { updatedAt: Date.now() });
+  renderTaskCenter();
+  return task;
+}
+
+function finishTask(id, status = 'done', detail = '', keepMs = 6500) {
+  const task = activeTasks.get(id);
+  if (!task || task.status !== 'running') return;
+  task.status = status;
+  task.detail = detail || task.detail || '';
+  task.updatedAt = Date.now();
+  if (task.total > 0 && status === 'done') task.done = task.total;
+  task.removeTimer = setTimeout(() => {
+    if (activeTasks.get(id) === task) {
+      activeTasks.delete(id);
+      renderTaskCenter();
+    }
+  }, keepMs);
+  renderTaskCenter();
+}
+
+function taskStatusLabel(task) {
+  if (task.status === 'running') return task.total > 0 ? Math.round((task.done / task.total) * 100) + '%' : '进行中';
+  if (task.status === 'error') return '失败';
+  return '完成';
+}
+
+function renderTaskCenter() {
+  if (!els.taskCenterBtn || !els.taskCenterList) return;
+  const tasks = Array.from(activeTasks.values()).sort((a, b) => {
+    const ar = a.status === 'running' ? 0 : 1;
+    const br = b.status === 'running' ? 0 : 1;
+    return ar - br || b.updatedAt - a.updatedAt;
+  });
+  const running = tasks.filter((task) => task.status === 'running').length;
+  els.taskCenterCount.hidden = running === 0;
+  els.taskCenterCount.textContent = String(running);
+  els.taskCenterBtn.classList.toggle('is-running', running > 0);
+  els.taskCenterLabel.textContent = running > 0 ? '任务 ' + running : '任务';
+  els.taskCenterBtn.title = running > 0 ? running + ' 个任务进行中' : '任务中心';
+  if (!taskCenterOpen) return;
+  els.taskCenterList.replaceChildren();
+  for (const task of tasks) {
+    const row = el('div', 'task-row is-' + task.status);
+    const head = el('div', 'task-row-head');
+    head.append(el('strong', 'task-row-title', task.title || '任务'));
+    head.append(el('span', 'task-row-state', taskStatusLabel(task)));
+    row.append(head);
+    if (task.total > 0) {
+      const bar = el('div', 'task-bar');
+      const fill = el('div', 'task-bar-fill');
+      fill.style.width = Math.max(2, Math.min(100, Math.round((task.done / task.total) * 100))) + '%';
+      bar.append(fill);
+      row.append(bar);
+    } else if (task.status === 'running') {
+      const bar = el('div', 'task-bar is-indeterminate');
+      bar.append(el('div', 'task-bar-fill'));
+      row.append(bar);
+    }
+    if (task.detail) row.append(el('p', 'task-row-detail', task.detail));
+    els.taskCenterList.append(row);
+  }
+  els.taskCenterEmpty.hidden = tasks.length > 0;
+}
+
+function toggleTaskCenter() {
+  taskCenterOpen = !taskCenterOpen;
+  els.taskCenterPanel.hidden = !taskCenterOpen;
+  els.taskCenterBtn.classList.toggle('active', taskCenterOpen);
+  if (taskCenterOpen) renderTaskCenter();
+}
+
+function closeTaskCenter() {
+  taskCenterOpen = false;
+  if (els.taskCenterPanel) els.taskCenterPanel.hidden = true;
+  if (els.taskCenterBtn) els.taskCenterBtn.classList.remove('active');
+}
+
+function syncImportTask(job) {
+  if (!job) return;
+  const running = (job.status || 'running') === 'running';
+  const local = job.mode === 'local';
+  const title = local ? '本地文件入库' : '导入媒体';
+  if (running) {
+    const total = Number(job.bytesTotal) > 0 ? Number(job.bytesTotal) : Number(job.fileCount) || 0;
+    const done = Number(job.bytesTotal) > 0
+      ? Number(job.bytesDone) || 0
+      : (Number(job.imported) || 0) + (Number(job.skipped) || 0) + (Number(job.failed) || 0);
+    let detail = '';
+    if (job.phase === 'scanning') detail = '正在扫描媒体库…';
+    else if (job.current) detail = job.current;
+    else detail = '准备中…';
+    registerTask('import', {
+      title,
+      detail,
+      status: 'running',
+      done,
+      total,
+      indeterminate: !total
+    });
+    return;
+  }
+  const bits = [];
+  if (job.imported) bits.push('入库 ' + job.imported + ' 个');
+  if (job.skipped) bits.push('跳过 ' + job.skipped + ' 个重复');
+  if (job.failed) bits.push('失败 ' + job.failed + ' 个');
+  if (job.status === 'done') finishTask('import', 'done', bits.join(' · ') || '已完成');
+  else if (job.status === 'error') finishTask('import', 'error', job.error || '导入失败');
+  else finishTask('import', 'done', job.status === 'cancelled' ? '已取消' : '已结束');
+}
+
+function syncAiTask(job) {
+  if (!job) return;
+  if (job.status === 'running') {
+    const total = Number(job.total) || 0;
+    const done = Number(job.done) || 0;
+    const detail = job.phase === 'loading'
+      ? '正在加载模型…'
+      : job.current
+        ? '正在处理：' + job.current
+        : done + ' / ' + total + ' 项';
+    registerTask('ai-index', { title: '建立语义索引', detail, done, total, indeterminate: !total });
+    return;
+  }
+  if (job.status === 'done' && (Number(job.done) > 0 || Number(job.total) > 0)) {
+    finishTask('ai-index', 'done', '已索引 ' + (job.done || 0) + ' 项');
+  } else if (job.status === 'error') {
+    finishTask('ai-index', 'error', job.error || '索引失败');
+  } else if (job.status === 'cancelled') {
+    finishTask('ai-index', 'done', '已停止');
+  }
+}
+
+function syncMapTask(mode, action, data, error) {
+  const id = 'map-' + mode;
+  if (action === 'start') {
+    registerTask(id, {
+      title: mode === '3d' ? '生成三维语义地图' : '生成语义地图',
+      detail: '正在读取向量并计算布局…',
+      indeterminate: true
+    });
+    return;
+  }
+  if (error) {
+    finishTask(id, 'error', error.message || error || '生成失败');
+    return;
+  }
+  if (!data) return;
+  const detail = (Number(data.total) || 0) + ' 个点' +
+    (data.cached ? ' · 缓存' : '') +
+    (data.incremental ? ' · 增量 +' + (data.added || 0) : '');
+  finishTask(id, 'done', detail);
+}
+
+function syncMergeTask(job) {
+  if (!job) return;
+  if (job.status === 'running') {
+    registerTask('merge', {
+      title: '合并媒体源',
+      detail: '已移动 ' + (job.moved || 0) + ' / ' + (job.total || 0) + ' 个文件',
+      done: Number(job.moved) || 0,
+      total: Number(job.total) || 0
+    });
+    return;
+  }
+  const bits = ['移动 ' + (job.moved || 0) + ' 个'];
+  if (job.renamed) bits.push('改名 ' + job.renamed);
+  if (job.failed) bits.push('失败 ' + job.failed);
+  if (job.status === 'done') finishTask('merge', 'done', bits.join(' · '));
+  else finishTask('merge', 'error', job.error || bits.join(' · '));
+}
+
+function trashEntries() {
+  return Array.isArray(state.trash) ? state.trash : [];
+}
+
+function renderTrashCount() {
+  if (!els.trashBtn || !els.trashCount) return;
+  const count = trashEntries().length;
+  els.trashCount.hidden = count === 0;
+  els.trashCount.textContent = String(count);
+  els.trashBtn.classList.toggle('has-items', count > 0);
+  els.trashBtn.title = count > 0 ? '待删除：' + count + ' 项' : '待删除';
+  if (els.trashDialog && els.trashDialog.open) renderTrashDialog();
+}
+
+function trashEntriesForEntry(entry) {
+  if (!entry) return [];
+  if (entry.type === 'stack') return (entry.items || []).slice();
+  return entry.cover ? [entry.cover] : [];
+}
+
+async function addEntryToTrash(entry) {
+  const items = trashEntriesForEntry(entry);
+  const ids = items.map((item) => item.id).filter(Boolean);
+  if (!ids.length) return;
+  const already = new Set(trashEntries().map((row) => row.id));
+  const fresh = ids.filter((id) => !already.has(id));
+  if (!fresh.length) { toast('已经在待删除里了'); return; }
+  closeStackPopover(0);
+  closeTagPopover(0);
+  stopAllHoverPreviews();
+  try {
+    const data = await api('/api/trash/add', { body: { ids: fresh } });
+    if (data.state) applyServerState(data.state);
+    if (data.library) setLibrary(data.library, { resetScroll: false, patch: true });
+    renderTrashCount();
+    toast('已移入待删除：' + (data.added || fresh.length) + ' 项');
+  } catch (err) {
+    toast(err.message || '无法移入待删除', { type: 'error', duration: 5000 });
+  }
+}
+
+async function restoreTrash(ids) {
+  const unique = Array.from(new Set((ids || []).filter(Boolean)));
+  if (!unique.length) return;
+  try {
+    const data = await api('/api/trash/restore', { body: { ids: unique } });
+    if (data.state) applyServerState(data.state);
+    if (data.library) setLibrary(data.library, { resetScroll: false, patch: true });
+    renderTrashCount();
+    if (els.trashDialog && els.trashDialog.open) renderTrashDialog();
+    toast('已恢复 ' + unique.length + ' 项');
+  } catch (err) {
+    toast(err.message || '无法恢复', { type: 'error', duration: 5000 });
+  }
+}
+
+async function emptyTrash() {
+  const entries = trashEntries();
+  if (!entries.length) { toast('暂存区是空的'); return; }
+  if (!window.confirm('将 ' + entries.length + ' 项移到 Windows 回收站？\n文件不会立即永久删除，之后仍可从回收站恢复。')) return;
+  els.trashEmptyBtn.disabled = true;
+  registerTask('trash-empty', {
+    title: '移到回收站',
+    detail: '正在处理 ' + entries.length + ' 项…',
+    indeterminate: true
+  });
+  try {
+    const data = await api('/api/trash/empty', { body: {} });
+    if (data.state) applyServerState(data.state);
+    if (data.library) setLibrary(data.library, { resetScroll: false, patch: true });
+    renderTrashCount();
+    if (els.trashDialog && els.trashDialog.open) renderTrashDialog();
+    const deleted = Number(data.deleted) || 0;
+    const failed = Number(data.failed) || 0;
+    finishTask('trash-empty', failed ? 'error' : 'done', '已移除 ' + deleted + ' 项' + (failed ? ' · 失败 ' + failed : ''));
+    toast('已移到回收站：' + deleted + ' 项' + (failed ? '，失败 ' + failed : ''), { duration: 3800 });
+  } catch (err) {
+    finishTask('trash-empty', 'error', err.message || '删除失败');
+    toast(err.message || '无法移到回收站', { type: 'error', duration: 6000 });
+  } finally {
+    els.trashEmptyBtn.disabled = false;
+  }
+}
+
+function renderTrashDialog() {
+  if (!els.trashList) return;
+  const entries = trashEntries();
+  const bytes = entries.reduce((sum, entry) => sum + (Number(entry.size) || 0), 0);
+  els.trashMeta.textContent = entries.length
+    ? entries.length + ' 项 · ' + formatBytes(bytes) + ' · 确认后移到 Windows 回收站'
+    : '这里只是暂存区，确认后才会移到 Windows 回收站。';
+  els.trashList.replaceChildren();
+  els.trashEmpty.hidden = entries.length > 0;
+  els.trashList.hidden = entries.length === 0;
+  els.trashRestoreAllBtn.disabled = entries.length === 0;
+  els.trashEmptyBtn.disabled = entries.length === 0;
+  for (const entry of entries) {
+    const row = el('div', 'trash-row');
+    const thumb = el('div', 'trash-thumb');
+    const image = el('img');
+    image.loading = 'lazy';
+    image.alt = '';
+    image.src = '/api/thumb/' + encodeURIComponent(entry.id);
+    image.addEventListener('error', () => { image.remove(); thumb.append(icon(entry.kind === 'video' ? 'video' : 'image')); });
+    thumb.append(image);
+    const body = el('div', 'trash-body');
+    body.append(el('strong', 'trash-name', entry.name || entry.path || entry.id));
+    body.append(el('span', 'trash-path', entry.path || ''));
+    body.append(el('span', 'trash-sub', (entry.kind === 'video' ? '视频' : '图片') + ' · ' + formatBytes(entry.size || 0)));
+    const restore = el('button', 'btn btn-ghost btn-sm trash-restore', '恢复');
+    restore.type = 'button';
+    restore.addEventListener('click', () => restoreTrash([entry.id]));
+    row.append(thumb, body, restore);
+    els.trashList.append(row);
+  }
+}
+
+function openTrashDialog() {
+  if (!els.trashDialog) return;
+  renderTrashDialog();
+  if (!els.trashDialog.open) els.trashDialog.showModal();
+}
+
+function hideCardMenu() {
+  if (!els.cardMenu) return;
+  els.cardMenu.hidden = true;
+  cardMenuEntry = null;
+}
+
+function openCardMenu(event, entry) {
+  if (!els.cardMenu) return;
+  cardMenuEntry = entry;
+  const isStack = entry.type === 'stack';
+  const item = isStack ? entry.cover : entry.cover;
+  for (const button of els.cardMenu.querySelectorAll('[data-menu]')) {
+    const action = button.dataset.menu;
+    if (isStack && (action === 'like' || action === 'block')) {
+      button.hidden = true;
+      continue;
+    }
+    button.hidden = false;
+    if (action === 'like') button.textContent = state.likes[item.id] ? '取消喜欢' : '喜欢';
+    else if (action === 'block') button.textContent = state.blocks[item.id] ? '取消屏蔽' : '屏蔽';
+    else if (action === 'trash') button.textContent = isStack ? '整组移入待删除' : '移入待删除';
+  }
+  els.cardMenu.hidden = false;
+  els.cardMenu.style.left = '0px';
+  els.cardMenu.style.top = '0px';
+  const rect = els.cardMenu.getBoundingClientRect();
+  const x = Math.min(event.clientX, window.innerWidth - rect.width - 10);
+  const y = Math.min(event.clientY, window.innerHeight - rect.height - 10);
+  els.cardMenu.style.left = Math.max(8, x) + 'px';
+  els.cardMenu.style.top = Math.max(8, y) + 'px';
+}
+
+function handleCardMenu(action) {
+  const entry = cardMenuEntry;
+  hideCardMenu();
+  if (!entry) return;
+  const item = entry.cover;
+  if (!item) return;
+  if (action === 'open') openEntry(entry);
+  else if (action === 'like') toggleLike(item);
+  else if (action === 'block') toggleBlock(item);
+  else if (action === 'similar') findSimilar(item);
+  else if (action === 'reveal') revealItem(item);
+  else if (action === 'copy') copyText(item.path);
+  else if (action === 'trash') addEntryToTrash(entry);
 }
 
 function suppressHoverUntilPointerMove() {
@@ -3381,6 +3784,7 @@ function applyAiStatusUi() {
   }
   updateSearchAffordance();
   applyAiModelStatusUi();
+  syncAiTask(job);
 }
 
 async function refreshAiStatus(options = {}) {
@@ -3746,6 +4150,7 @@ async function runAiDuplicates() {
   els.aiDupBtn.textContent = '正在检查…';
   els.aiDupStatus.textContent = '正在比较已索引媒体的画面向量…';
   els.aiDupResults.replaceChildren();
+  registerTask('ai-duplicates', { title: '检查重复媒体', detail: '正在比较画面向量…', indeterminate: true });
   try {
     const data = await api('/api/ai/duplicates', { body: { threshold: 0.998 } });
     const groups = (data.groups || [])
@@ -3757,11 +4162,14 @@ async function runAiDuplicates() {
     const total = groups.reduce((sum, group) => sum + group.items.length, 0);
     if (!groups.length) {
       els.aiDupStatus.textContent = '没有找到足够相似的重复媒体。';
+      finishTask('ai-duplicates', 'done', '没有找到重复媒体');
       return;
     }
     els.aiDupStatus.textContent = '找到 ' + groups.length + ' 组重复 · 共 ' + total + ' 项 · 阈值 ' + (Math.round((data.threshold || 0.998) * 1000) / 10) + '%';
+    finishTask('ai-duplicates', 'done', '找到 ' + groups.length + ' 组 · 共 ' + total + ' 项');
     renderAiDuplicateGroups(groups);
   } catch (err) {
+    finishTask('ai-duplicates', 'error', err.message || '检查失败');
     els.aiDupStatus.textContent = err.message || '检查重复媒体失败';
     toast(err.message || '检查重复媒体失败', { type: 'error', duration: 5000 });
   } finally {
@@ -4103,6 +4511,7 @@ function renderMapTab(options = {}) {
   const activeData = mapActiveData();
   const loading = state.mapMode === '3d' ? state.mapLoading3d : state.mapLoading;
   els.mapReloadBtn.disabled = !!loading;
+  els.mapReloadBtn.title = state.mapMode === '3d' ? '重新计算三维投影与聚类' : '重新计算二维投影与聚类';
   if (!activeData) {
     hideMapPreview();
     const is3d = state.mapMode === '3d';
@@ -4133,8 +4542,20 @@ function renderMapTab(options = {}) {
   const knownClusters = clusters.filter((cluster) => cluster.id >= 0).length;
   const method = String(activeData.method || 'umap').toUpperCase();
   const clusterMethod = activeData.clusterMethod === 'kmeans' ? 'KMeans 辅助分组' : 'HDBSCAN 密度聚类';
+  let cacheNote = '';
+  if (activeData.cached) {
+    if (activeData.incremental) {
+      const bits = [];
+      if (activeData.added) bits.push('+' + activeData.added);
+      if (activeData.removed) bits.push('-' + activeData.removed);
+      if (activeData.changed) bits.push('~' + activeData.changed);
+      cacheNote = ' · 增量' + (bits.length ? ' ' + bits.join(' ') : '');
+    } else {
+      cacheNote = ' · 缓存';
+    }
+  }
   els.mapMeta.textContent = points.length
-    ? (state.mapMode === '3d' ? '3D · ' : '') + method + ' · ' + (all.length !== points.length ? points.length + ' / ' + all.length + ' 项 · ' : points.length + ' 项 · ') + (knownClusters ? knownClusters + ' 簇' : '未形成簇')
+    ? (state.mapMode === '3d' ? '3D · ' : '') + method + ' · ' + (all.length !== points.length ? points.length + ' / ' + all.length + ' 项 · ' : points.length + ' 项 · ') + (knownClusters ? knownClusters + ' 簇' : '未形成簇') + cacheNote
     : '这个范围没有点';
   els.mapMeta.title = clusterMethod;
   els.mapHint.textContent = points.length
@@ -4197,6 +4618,7 @@ async function loadAiMap(force = false) {
   if (state.mapLoading) return;
   if (!aiEnabled() || !aiInstalled()) { renderMapTab(); return; }
   state.mapLoading = true;
+  syncMapTask('2d', 'start');
   if (force) {
     state.aiMapData = null;
     state.aiMapSelected = null;
@@ -4205,22 +4627,28 @@ async function loadAiMap(force = false) {
   renderMapTab();
   if (els.mapReloadBtn) els.mapReloadBtn.disabled = true;
   try {
-    const data = await api('/api/ai/map', { body: {} });
+    const data = await api('/api/ai/map', { body: { force: !!force } });
     if (!data || !Array.isArray(data.points)) throw new Error('地图数据格式不正确');
     data.dims = 2;
     state.aiMapData = { ...data, points: data.points };
     state.aiMapSelected = null;
     resetMapView();
     renderMapTab();
+    syncMapTask('2d', 'done', data);
     if (state.mapSearchPending) runMapSearch(state.mapSearchPending);
   } catch (err) {
+    syncMapTask('2d', 'error', null, err);
     state.aiMapData = null;
     if (els.mapMeta) els.mapMeta.textContent = '生成失败';
     if (els.mapHint) els.mapHint.textContent = err.message || '无法生成相似性地图';
     showMapEmpty('生成地图失败', err.message || '无法生成相似性地图', '重试', () => loadAiMap(true));
   } finally {
     state.mapLoading = false;
-    if (els.mapReloadBtn) els.mapReloadBtn.disabled = false;
+    requestAnimationFrame(() => {
+      if (!els.mapReloadBtn) return;
+      els.mapReloadBtn.disabled = !!(state.mapMode === '3d' ? state.mapLoading3d : state.mapLoading);
+      els.mapReloadBtn.title = state.mapMode === '3d' ? '重新计算三维投影与聚类' : '重新计算二维投影与聚类';
+    });
   }
 }
 
@@ -4228,6 +4656,7 @@ async function loadAiMap3d(force = false) {
   if (state.mapLoading3d) return;
   if (!aiEnabled() || !aiInstalled()) { renderMapTab(); return; }
   state.mapLoading3d = true;
+  syncMapTask('3d', 'start');
   if (force) {
     state.aiMapData3d = null;
     state.aiMapSelected = null;
@@ -4236,22 +4665,30 @@ async function loadAiMap3d(force = false) {
   renderMapTab();
   if (els.mapReloadBtn) els.mapReloadBtn.disabled = true;
   try {
-    const data = await api('/api/ai/map', { body: { dims: 3 } });
+    const data = await api('/api/ai/map', { body: { dims: 3, force: !!force } });
     if (!data || !Array.isArray(data.points)) throw new Error('三维地图数据格式不正确');
     data.dims = 3;
     state.aiMapData3d = { ...data, points: data.points };
     state.aiMapSelected = null;
     resetMapView();
     renderMapTab();
+    syncMapTask('3d', 'done', data);
     if (state.mapSearchPending) runMapSearch(state.mapSearchPending);
   } catch (err) {
+    syncMapTask('3d', 'error', null, err);
     state.aiMapData3d = null;
     if (els.mapMeta) els.mapMeta.textContent = '生成失败';
     if (els.mapHint) els.mapHint.textContent = err.message || '无法生成三维地图';
     showMapEmpty('生成三维地图失败', err.message || '无法生成三维地图', '重试', () => loadAiMap3d(true));
   } finally {
     state.mapLoading3d = false;
-    if (els.mapReloadBtn) els.mapReloadBtn.disabled = false;
+    // A render triggered while the request was still marked loading can leave the
+    // button disabled; re-evaluate on the next frame after the flag is cleared.
+    requestAnimationFrame(() => {
+      if (!els.mapReloadBtn) return;
+      els.mapReloadBtn.disabled = !!(state.mapMode === '3d' ? state.mapLoading3d : state.mapLoading);
+      els.mapReloadBtn.title = state.mapMode === '3d' ? '重新计算三维投影与聚类' : '重新计算二维投影与聚类';
+    });
   }
 }
 
@@ -4329,7 +4766,7 @@ function mapZBounds(points) {
   return { minZ, maxZ };
 }
 
-function map3dProject(point, bounds) {
+function map3dProject(point, bounds, yaw = state.mapYaw, pitch = state.mapPitch) {
   const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
   const spanY = Math.max(1e-6, bounds.maxY - bounds.minY);
   const zBottom = Number.isFinite(bounds.minZ) ? bounds.minZ : 0;
@@ -4338,10 +4775,10 @@ function map3dProject(point, bounds) {
   const x = ((Number(point.x) - bounds.minX) / spanX) * 2 - 1;
   const y = ((Number(point.y) - bounds.minY) / spanY) * 2 - 1;
   const z = (((Number(point.z) || 0) - zBottom) / spanZ) * 2 - 1;
-  const cyaw = Math.cos(state.mapYaw);
-  const syaw = Math.sin(state.mapYaw);
-  const cp = Math.cos(state.mapPitch);
-  const sp = Math.sin(state.mapPitch);
+  const cyaw = Math.cos(yaw);
+  const syaw = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
   const rx = x * cyaw + z * syaw;
   const rz = -x * syaw + z * cyaw;
   const ry = y * cp - rz * sp;
@@ -4350,22 +4787,34 @@ function map3dProject(point, bounds) {
   return { x: rx * persp, y: ry * persp, depth, persp };
 }
 
-function map3dFitScale(geom, points, bounds) {
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const point of points) {
-    const p = map3dProject(point, bounds);
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-  }
-  const spanX = maxX - minX;
-  const spanY = maxY - minY;
+function map3dStableFit(geom, points, bounds) {
+  // Pick one scale that keeps the cloud inside the canvas for every rotation.
+  // Recomputing from the current yaw/pitch made the map "breathe" while dragging.
   const base = Math.min(geom.w, geom.h) * 0.36;
-  if (!Number.isFinite(spanX) || !Number.isFinite(spanY) || spanX < 1e-5 || spanY < 1e-5) return 1;
-  const fitX = (geom.w * 0.82) / (spanX * base);
-  const fitY = (geom.h * 0.82) / (spanY * base);
-  return clamp(Math.min(fitX, fitY), 0.7, 3.6);
+  let maxX = 0;
+  let maxY = 0;
+  const YAW_STEPS = 12;
+  const PITCH_STEPS = 9;
+  for (let yi = 0; yi < YAW_STEPS; yi += 1) {
+    const yaw = (yi / YAW_STEPS) * Math.PI * 2;
+    for (let pi = 0; pi < PITCH_STEPS; pi += 1) {
+      const pitch = -1.1 + (pi / (PITCH_STEPS - 1)) * 2.2;
+      let minX = Infinity, maxXNow = -Infinity, minY = Infinity, maxYNow = -Infinity;
+      for (const point of points) {
+        const p = map3dProject(point, bounds, yaw, pitch);
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxXNow) maxXNow = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxYNow) maxYNow = p.y;
+      }
+      maxX = Math.max(maxX, Math.abs(minX), Math.abs(maxXNow));
+      maxY = Math.max(maxY, Math.abs(minY), Math.abs(maxYNow));
+    }
+  }
+  if (!Number.isFinite(maxX) || !Number.isFinite(maxY) || maxX < 1e-5 || maxY < 1e-5) return 1;
+  const fitX = (geom.w * 0.41) / (maxX * base);
+  const fitY = (geom.h * 0.41) / (maxY * base);
+  return clamp(Math.min(fitX, fitY), 0.45, 3.6);
 }
 
 function mapScreenPoint(point, geom, bounds) {
@@ -4553,7 +5002,15 @@ function drawMap() {
   const baseRadius = clamp(2.15 * Math.sqrt(state.mapScale), 2.15, 4.6);
   const hasSelection = selectedKey !== null;
   const is3d = state.mapMode === '3d' && mapActiveDims() === 3;
-  if (is3d) map3dFit = map3dFitScale(geom, points, bounds);
+  if (is3d) {
+    const fitData = mapActiveData();
+    const fitPoints = fitData && Array.isArray(fitData.points) && fitData.points.length ? fitData.points : points;
+    const fitKey = `${w}x${h}:${fitPoints.length}:${fitData?.builtAt || ''}`;
+    if (fitKey !== map3dFitKey) {
+      map3dFit = map3dStableFit(geom, fitPoints, mapBounds(fitPoints));
+      map3dFitKey = fitKey;
+    }
+  }
   const thumbThreshold = is3d ? 2.6 : 2.1;
   const showThumbs = state.mapScale >= thumbThreshold;
   const thumbSize = showThumbs ? clamp(18 + (state.mapScale - thumbThreshold) * 9, 34, 72) : 0;
@@ -4943,6 +5400,7 @@ function resetMapView() {
   state.mapYaw = -0.52;
   state.mapPitch = 0.26;
   map3dFit = 1;
+  map3dFitKey = '';
   mapDrag.active = false;
   mapDrag.moved = false;
   if (els.mapTip) els.mapTip.hidden = true;
@@ -5200,8 +5658,8 @@ function createCard(entry, index) {
   else if (!isStack && state.likes[item.id]) badges.append(makeBadge('heart', '喜欢', 'badge-like'));
   top.append(badges);
 
+  const quick = el('div', 'card-quick');
   if (!isStack) {
-    const quick = el('div', 'card-quick');
     const likeBtn = el('button', 'quick-btn' + (state.likes[item.id] ? ' liked' : ''));
     likeBtn.type = 'button';
     likeBtn.title = state.likes[item.id] ? '取消喜欢' : '喜欢';
@@ -5213,8 +5671,14 @@ function createCard(entry, index) {
     blockBtn.append(icon('eye-off'));
     blockBtn.addEventListener('click', (event) => { event.stopPropagation(); toggleBlock(item); });
     quick.append(likeBtn, blockBtn);
-    top.append(quick);
   }
+  const trashBtn = el('button', 'quick-btn card-trash-btn');
+  trashBtn.type = 'button';
+  trashBtn.title = isStack ? '把整组移入待删除' : '移入待删除';
+  trashBtn.append(icon('trash'));
+  trashBtn.addEventListener('click', (event) => { event.stopPropagation(); addEntryToTrash(entry); });
+  quick.append(trashBtn);
+  top.append(quick);
   frame.append(top);
 
   if (!isStack && item.kind === 'video' && item.playable !== false) {
@@ -5293,6 +5757,11 @@ function createCard(entry, index) {
       if (state.selectMode && !isStack) toggleSelection(item);
       else openEntry(entry);
     }
+  });
+  card.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openCardMenu(event, entry);
   });
 
   card.addEventListener('dragstart', (event) => {
@@ -7444,7 +7913,9 @@ async function resolveImport() {
 }
 
 function updateImportProgress(job) {
-  if (!job || !els.importProgress) return;
+  if (!job) return;
+  syncImportTask(job);
+  if (!els.importProgress) return;
   els.importProgress.hidden = false;
   const status = job.status || 'running';
   let percent = 0;
@@ -7491,6 +7962,7 @@ function updateImportProgress(job) {
 
 function applyImportOutcome(job, data) {
   if (!job) return;
+  syncImportTask(job);
   state.importJob = job;
   if (data && data.state) applyServerState(data.state);
   if (data && data.library) setLibrary(data.library, { resetScroll: false });
@@ -7752,6 +8224,7 @@ async function pollMergeJob(id) {
     const result = await api('/api/sources/merge-status?id=' + encodeURIComponent(id));
     const job = result.job;
     state.mergeJob = job;
+    syncMergeTask(job);
     updateMergeProgress(job);
     if (job.status === 'running') {
       state.mergeTimer = setTimeout(() => pollMergeJob(id), 700);
@@ -7916,11 +8389,13 @@ function setupSse() {
     catch (err) { return; }
     if (!data || !data.type) return;
     if (data.type === 'scan-start') {
+      registerTask('scan', { title: '扫描媒体库', detail: '正在扫描媒体源…', indeterminate: true });
       if (!state.selfScan) {
         state.scanning = true;
         setScanStatus('扫描中…');
       }
     } else if (data.type === 'scan-progress') {
+      updateTask('scan', { detail: '已发现 ' + (data.count || 0) + ' 项' });
       setScanStatus('扫描中… ' + (data.count || 0) + ' 项');
     } else if (data.type === 'source-error') {
       const source = (state.sources || []).find((item) => item.id === data.sourceId);
@@ -7929,6 +8404,7 @@ function setupSse() {
       const source = (state.sources || []).find((item) => item.id === data.sourceId);
       if (source) source.itemCount = data.count || 0;
     } else if (data.type === 'scan-done') {
+      finishTask('scan', 'done', '已扫描 ' + (data.count || 0) + ' 项');
       state.scanning = false;
       if (!state.selfScan && Date.now() - state.lastSelfScanDone > 1500) {
         refreshLibrary();
@@ -7936,6 +8412,7 @@ function setupSse() {
       if (data.hadError) setScanStatus('扫描完成，部分源失败');
       else setScanStatus('已扫描 ' + (data.count || 0) + ' 项');
     } else if (data.type === 'scan-error') {
+      finishTask('scan', 'error', data.error || '扫描失败');
       state.scanning = false;
       setScanStatus('扫描失败');
       if (!state.selfScan) toast(data.error || '扫描失败', { type: 'error' });
@@ -7951,20 +8428,26 @@ function setupSse() {
     } else if (data.type === 'import-start' || data.type === 'import-progress') {
       if (data.job) {
         state.importJob = data.job;
-        if (els.importDialog.open) updateImportProgress(data.job);
+        updateImportProgress(data.job);
       }
     } else if (data.type === 'import-done') {
       applyImportOutcome(data.job, data);
     } else if (data.type === 'import-error' || data.type === 'import-cancelled') {
       applyImportOutcome(data.job, data);
+    } else if (data.type === 'trash-update') {
+      if (data.state) applyServerState(data.state);
+      if (data.library) setLibrary(data.library, { resetScroll: false, patch: true });
+      renderTrashCount();
     } else if (data.type === 'source-merge-start' || data.type === 'source-merge-progress') {
       if (data.job) {
         state.mergeJob = data.job;
+        syncMergeTask(data.job);
         if (els.sourcesDialog && els.sourcesDialog.open) updateMergeProgress(data.job);
       }
     } else if (data.type === 'source-merge-done') {
       state.sourceBusy = false;
       state.mergeJob = data.job || state.mergeJob;
+      syncMergeTask(state.mergeJob);
       if (data.state) applyServerState(data.state);
       if (data.library) setLibrary(data.library, { resetScroll: false });
       renderSources();
@@ -7973,6 +8456,7 @@ function setupSse() {
     } else if (data.type === 'source-merge-error') {
       state.sourceBusy = false;
       state.mergeJob = data.job || state.mergeJob;
+      syncMergeTask({ ...(state.mergeJob || {}), status: 'error', error: data.error });
       if (data.job) updateMergeProgress({ ...data.job, status: 'error', error: data.error });
       renderSources();
       syncMergeSelects();

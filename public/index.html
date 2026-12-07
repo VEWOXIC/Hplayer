@@ -94,6 +94,10 @@
         <button id="tagsBtn" class="icon-btn" title="标签管理 (T)">
           <svg class="icon"><use href="#i-tag"></use></svg>
         </button>
+        <button id="trashBtn" class="icon-btn trash-btn" title="待删除">
+          <svg class="icon"><use href="#i-trash"></use></svg>
+          <span id="trashCount" class="trash-count" hidden>0</span>
+        </button>
         <button id="privacyBtn" class="icon-btn toggle-btn" title="隐私模式：模糊所有缩略图，悬停时才显示">
           <svg class="icon"><use href="#i-lock"></use></svg>
           <span class="toggle-dot"></span>
@@ -270,14 +274,60 @@
         <span id="scanStatus" class="scan-status"></span>
       </div>
       <div class="status-right">
+        <button id="taskCenterBtn" class="status-pill task-center-btn" type="button" title="任务中心">
+          <svg class="icon"><use href="#i-refresh"></use></svg>
+          <span id="taskCenterLabel">任务</span>
+          <span id="taskCenterCount" class="task-count" hidden>0</span>
+        </button>
         <span id="aiModelStatus" class="ai-model-status" data-state="cold" title="AI 模型状态" hidden>
           <svg class="icon ai-model-icon" aria-hidden="true"><use id="aiModelIconUse" href="#i-ai-idle"></use></svg>
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.18.6</span>
+        <span id="versionLabel" class="version">v0.18.7</span>
       </div>
     </footer>
+  </div>
+
+  <dialog id="trashDialog" class="modal trash-dialog">
+    <form method="dialog" class="modal-inner">
+      <div class="modal-head">
+        <div><p class="eyebrow">TRASH</p><h2>待删除</h2></div>
+        <button class="icon-btn modal-close" value="cancel" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+      <p id="trashMeta" class="modal-desc">这里只是暂存区，确认后才会移到 Windows 回收站。</p>
+      <div id="trashList" class="trash-list"></div>
+      <p id="trashEmpty" class="hint">暂存区是空的。把媒体卡片右上角的垃圾桶按钮点一下，就会先放到这里。</p>
+      <div class="modal-foot trash-foot">
+        <span id="trashFootHint" class="hint">不会立即永久删除，可以从回收站恢复。</span>
+        <div class="trash-foot-actions">
+          <button id="trashRestoreAllBtn" type="button" class="btn btn-ghost btn-sm">全部恢复</button>
+          <button id="trashEmptyBtn" type="button" class="btn btn-danger btn-sm">移到回收站</button>
+          <button class="btn btn-primary" value="cancel">关闭</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="cardMenu" class="context-menu" hidden role="menu" aria-label="媒体操作">
+    <button type="button" data-menu="open" role="menuitem">打开</button>
+    <button type="button" data-menu="like" role="menuitem">喜欢</button>
+    <button type="button" data-menu="block" role="menuitem">屏蔽</button>
+    <button type="button" data-menu="similar" role="menuitem">找相似画面</button>
+    <button type="button" data-menu="reveal" role="menuitem">在文件夹中显示</button>
+    <button type="button" data-menu="copy" role="menuitem">复制文件路径</button>
+    <div class="context-sep"></div>
+    <button type="button" data-menu="trash" class="is-danger" role="menuitem">移入待删除</button>
+  </div>
+
+  <div id="taskCenterPanel" class="task-center-panel" hidden>
+    <div class="task-center-head">
+      <div><p class="eyebrow">TASKS</p><h3>任务中心</h3></div>
+      <button id="taskCenterClose" class="icon-btn" type="button" aria-label="关闭任务中心"><svg class="icon"><use href="#i-close"></use></svg></button>
+    </div>
+    <p class="hint task-center-sub">导入、索引、地图和删除等长任务会集中显示在这里。</p>
+    <div id="taskCenterList" class="task-center-list"></div>
+    <p id="taskCenterEmpty" class="hint task-center-empty">当前没有运行中的任务</p>
   </div>
 
   <div id="toastHost" class="toast-host"></div>

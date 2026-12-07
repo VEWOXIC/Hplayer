@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import queue
@@ -22,7 +23,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.18.6"
+VERSION = "0.18.7"
 
 
 def log_event(payload):
@@ -569,6 +570,8 @@ class Service:
         self.embedder = None
         self.text_embedder = None
         self.embedder_lock = threading.Lock()
+        self.map_lock = threading.Lock()
+        self.map_cache_file = os.path.join(args.data_dir, "map-cache.json")
         self.loading = ""
         self.last_used_at = time.time()
         self.job = JobState()
@@ -1248,16 +1251,50 @@ class Service:
         groups.sort(key=lambda group: (-group["size"], -group["score"]))
         return {"ok": True, "total": total, "threshold": threshold, "groups": groups[:200]}
 
-    def map_data(self, payload):
-        ids, mat, meta = self.store.all_vectors(self.model_key)
-        if len(ids) < 3:
-            return {"ok": False, "error": "至少需要 3 个已索引媒体才能生成语义地图"}
+    def _load_map_cache(self):
+        empty = {"version": 1, "model": self.model_key, "savedAt": 0.0, "maps": {}}
         try:
-            dims = int(payload.get("dims") or 2)
-        except (TypeError, ValueError):
-            dims = 2
-        dims = 3 if dims >= 3 else 2
-        coords = None
+            if not os.path.exists(self.map_cache_file):
+                return empty
+            with open(self.map_cache_file, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                return empty
+            if data.get("model") != self.model_key:
+                return empty
+            if not isinstance(data.get("maps"), dict):
+                data["maps"] = {}
+            return data
+        except Exception:
+            return empty
+
+    def _save_map_cache(self, cache):
+        try:
+            os.makedirs(os.path.dirname(self.map_cache_file), exist_ok=True)
+            tmp = self.map_cache_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(cache, handle, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, self.map_cache_file)
+        except Exception as exc:
+            log_event({"event": "map-cache-write-failed", "error": str(exc)})
+
+    def _vector_hashes(self, mat):
+        return [
+            hashlib.blake2b(np.asarray(mat[idx], dtype=np.float32).tobytes(), digest_size=8).hexdigest()
+            for idx in range(mat.shape[0])
+        ]
+
+    def _map_points_clusters(self, points):
+        counts = {}
+        for point in points:
+            key = int(point.get("cluster", -1))
+            counts[key] = counts.get(key, 0) + 1
+        return [
+            {"id": int(key), "count": int(value)}
+            for key, value in sorted(counts.items(), key=lambda pair: -pair[1])
+        ]
+
+    def _full_map(self, ids, mat, meta, hashes, dims):
         method = "umap"
         try:
             import umap
@@ -1302,23 +1339,152 @@ class Service:
             labels = KMeans(n_clusters=k, n_init=10, random_state=7).fit_predict(mat)
             cluster_method = "kmeans"
         points = []
-        counts = {}
         for idx, media_id in enumerate(ids):
-            cluster = int(labels[idx])
-            counts[cluster] = counts.get(cluster, 0) + 1
             points.append({
                 "id": media_id,
                 "x": round(float(coords[idx, 0]), 5),
                 "y": round(float(coords[idx, 1]), 5),
                 "z": round(float(coords[idx, 2]), 5) if dims >= 3 else 0.0,
-                "cluster": cluster,
+                "cluster": int(labels[idx]),
                 "kind": meta.get(media_id, {}).get("kind", ""),
+                "vh": hashes[idx],
             })
-        clusters = [
-            {"id": int(key), "count": int(value)}
-            for key, value in sorted(counts.items(), key=lambda pair: -pair[1])
-        ]
-        return {"ok": True, "method": method, "dims": dims, "clusterMethod": cluster_method, "points": points, "clusters": clusters, "total": len(points)}
+        return {
+            "method": method,
+            "dims": dims,
+            "clusterMethod": cluster_method,
+            "points": points,
+            "clusters": self._map_points_clusters(points),
+            "total": len(points),
+            "vectorDim": int(mat.shape[1]),
+            "builtAt": time.time(),
+            "cached": False,
+            "incremental": False,
+            "rebuilt": True,
+            "added": 0,
+            "removed": 0,
+            "changed": 0,
+            "reused": len(points),
+        }
+
+    def _incremental_map(self, cached, ids, mat, meta, hashes, dims):
+        """Keep existing coordinates and project only new/changed vectors.
+
+        Full UMAP is deterministic but expensive; when a handful of files are
+        indexed we place them by their nearest cached neighbors instead. If a
+        large part of the library changed we return None so the caller rebuilds.
+        """
+        if not isinstance(cached, dict) or cached.get("vectorDim") != int(mat.shape[1]):
+            return None
+        id_index = {str(media_id): idx for idx, media_id in enumerate(ids)}
+        old_points = []
+        removed = 0
+        for point in cached.get("points") or []:
+            media_id = str(point.get("id"))
+            if media_id not in id_index:
+                removed += 1
+                continue
+            old_points.append(point)
+        if len(old_points) < 3:
+            return None
+        changed = [p for p in old_points if p.get("vh") != hashes[id_index[str(p["id"])]]]
+        changed_ids = {str(p["id"]) for p in changed}
+        base_points = [p for p in old_points if str(p["id"]) not in changed_ids]
+        added_ids = [media_id for media_id in ids if str(media_id) not in {str(p["id"]) for p in old_points}]
+        if len(changed) + len(added_ids) > max(80, int(len(ids) * 0.25)):
+            return None
+        if len(base_points) < 3:
+            return None
+        base_mat = mat[[id_index[str(p["id"])] for p in base_points]]
+        projected = []
+        for media_id in added_ids + [str(p["id"]) for p in changed]:
+            idx = id_index[str(media_id)]
+            vec = mat[idx]
+            sims = base_mat @ vec
+            k = min(8, len(base_points))
+            order = np.argpartition(sims, -k)[-k:]
+            order = order[np.argsort(sims[order])[::-1]]
+            weights = np.clip(sims[order], 0.0, None) ** 3
+            if float(weights.sum()) <= 1e-9:
+                weights = np.ones(len(order), dtype=np.float32)
+            total_weight = float(weights.sum())
+            x = sum(float(base_points[int(i)]["x"]) * float(w) for i, w in zip(order, weights)) / total_weight
+            y = sum(float(base_points[int(i)]["y"]) * float(w) for i, w in zip(order, weights)) / total_weight
+            z = 0.0
+            if dims >= 3:
+                z = sum(float(base_points[int(i)].get("z", 0.0)) * float(w) for i, w in zip(order, weights)) / total_weight
+            nearest = base_points[int(order[0])]
+            point = {
+                "id": str(media_id),
+                "x": round(x, 5),
+                "y": round(y, 5),
+                "z": round(z, 5) if dims >= 3 else 0.0,
+                "cluster": int(nearest.get("cluster", -1)),
+                "kind": meta.get(str(media_id), {}).get("kind", ""),
+                "vh": hashes[idx],
+            }
+            projected.append(point)
+            base_points.append(point)
+            base_mat = np.vstack([base_mat, vec[None, :]])
+        points = base_points
+        return {
+            "method": cached.get("method") or "umap",
+            "dims": dims,
+            "clusterMethod": cached.get("clusterMethod") or "hdbscan",
+            "points": points,
+            "clusters": self._map_points_clusters(points),
+            "total": len(points),
+            "vectorDim": int(mat.shape[1]),
+            "builtAt": cached.get("builtAt") or time.time(),
+            "cached": True,
+            "incremental": bool(projected or removed),
+            "rebuilt": False,
+            "added": len(added_ids),
+            "removed": removed,
+            "changed": len(changed),
+            "reused": len(old_points) - len(changed),
+            "generatedAt": time.time(),
+        }
+
+    def map_data(self, payload):
+        ids, mat, meta = self.store.all_vectors(self.model_key)
+        if len(ids) < 3:
+            return {"ok": False, "error": "至少需要 3 个已索引媒体才能生成语义地图"}
+        try:
+            dims = int(payload.get("dims") or 2)
+        except (TypeError, ValueError):
+            dims = 2
+        dims = 3 if dims >= 3 else 2
+        force = bool(payload.get("force"))
+        with self.map_lock:
+            hashes = self._vector_hashes(mat)
+            cache = self._load_map_cache()
+            entry = cache["maps"].get(str(dims))
+            result = None
+            if entry and not force:
+                try:
+                    result = self._incremental_map(entry, ids, mat, meta, hashes, dims)
+                except Exception as exc:
+                    log_event({"event": "map-incremental-failed", "error": str(exc)})
+                    result = None
+            if result is None:
+                result = self._full_map(ids, mat, meta, hashes, dims)
+            cache["maps"][str(dims)] = {
+                "dims": dims,
+                "method": result.get("method"),
+                "clusterMethod": result.get("clusterMethod"),
+                "points": result.get("points"),
+                "clusters": result.get("clusters"),
+                "total": result.get("total"),
+                "vectorDim": result.get("vectorDim"),
+                "builtAt": result.get("builtAt"),
+            }
+            cache["savedAt"] = time.time()
+            self._save_map_cache(cache)
+            result["ok"] = True
+            result["dims"] = dims
+            result["total"] = len(result.get("points") or [])
+            return result
 
 
 def build_prototypes(samples, max_k=3):

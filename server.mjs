@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.18.6';
+const VERSION = '0.18.7';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -210,6 +210,7 @@ function defaultState() {
     mediaHashes: {},
     tags: [],
     itemTags: {},
+    trash: [],
     lastPlayedId: null
   };
 }
@@ -388,6 +389,21 @@ function normalizeState(raw) {
   merged.mediaHashes = normalizeMediaHashes(merged.mediaHashes);
   merged.tags = normalizeTags(merged.tags);
   merged.itemTags = normalizeItemTags(merged.itemTags, merged.tags);
+  merged.trash = Array.isArray(merged.trash)
+    ? merged.trash
+      .filter((entry) => entry && typeof entry.path === 'string' && entry.path && typeof entry.id === 'string' && entry.id)
+      .map((entry) => ({
+        id: entry.id,
+        path: entry.path,
+        name: typeof entry.name === 'string' ? entry.name : path.basename(entry.path),
+        size: Number(entry.size) || 0,
+        mtimeMs: Number(entry.mtimeMs) || 0,
+        kind: entry.kind === 'video' ? 'video' : 'image',
+        sourceId: typeof entry.sourceId === 'string' ? entry.sourceId : '',
+        addedAt: Number(entry.addedAt) || nowMs()
+      }))
+      .slice(0, 5000)
+    : [];
   return merged;
 }
 
@@ -828,10 +844,14 @@ function rebuildLibrary() {
     return null;
   }
   const items = [];
+  const trashed = new Set((state.trash || []).map((entry) => entry.id));
   for (const source of enabled) {
     const lib = sourceLibraries.get(source.id);
     if (!lib) continue;
-    for (const item of lib.items) items.push({ ...item, sourceId: source.id, stackId: null });
+    for (const item of lib.items) {
+      if (trashed.has(item.id)) continue;
+      items.push({ ...item, sourceId: source.id, stackId: null });
+    }
   }
   items.sort((a, b) => a.path.localeCompare(b.path));
   const stacks = applyGroups(items);
@@ -846,6 +866,106 @@ function rebuildLibrary() {
   };
   itemById = new Map(items.map((item) => [item.id, item]));
   return currentLibrary;
+}
+
+function mediaSourceForPath(filePath) {
+  for (const source of state.sources) {
+    if (pathIsInside(filePath, source.path)) return source;
+  }
+  return null;
+}
+
+function trashEntryForItem(item) {
+  return {
+    id: item.id,
+    path: item.path,
+    name: item.name || path.basename(item.path),
+    size: Number(item.size) || 0,
+    mtimeMs: Number(item.mtimeMs) || 0,
+    kind: item.kind === 'video' ? 'video' : 'image',
+    sourceId: item.sourceId || '',
+    addedAt: nowMs()
+  };
+}
+
+function pruneTrashedMediaState(ids) {
+  const removed = new Set(ids);
+  if (!removed.size) return;
+  for (const id of removed) {
+    delete state.likes[id];
+    delete state.blocks[id];
+    delete state.mediaStats[id];
+    delete state.itemTags[id];
+    delete state.splitItems[id];
+    if (state.lastPlayedId === id) state.lastPlayedId = null;
+  }
+  state.manualGroups = (state.manualGroups || [])
+    .map((group) => ({ ...group, itemIds: (group.itemIds || []).filter((id) => !removed.has(id)) }))
+    .filter((group) => group.itemIds.length >= 2);
+}
+
+function recycleWindowsFiles(paths) {
+  return new Promise((resolve) => {
+    if (!paths.length) return resolve(new Set());
+    const encoded = Buffer.from(JSON.stringify(paths), 'utf8').toString('base64');
+    const script = [
+      `$raw=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))`,
+      '$paths=ConvertFrom-Json $raw',
+      'Add-Type -AssemblyName Microsoft.VisualBasic',
+      '$failed=@()',
+      'foreach($p in @($paths)){ try { if(Test-Path -LiteralPath $p){ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin) } } catch { $failed += $p } }',
+      'if($failed.Count -gt 0){ $failed | ForEach-Object { Write-Output $_ }; exit 1 }'
+    ].join('; ');
+    let output = '';
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true });
+    child.stdout.on('data', (chunk) => { output += chunk.toString('utf8'); });
+    child.on('error', () => resolve(new Set(paths)));
+    child.on('close', () => {
+      const failed = new Set(output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+      resolve(failed);
+    });
+  });
+}
+
+async function emptyTrashEntries() {
+  const entries = Array.isArray(state.trash) ? state.trash.slice() : [];
+  if (!entries.length) return { deleted: 0, failed: 0, trash: [], library: currentLibrary, state: publicState() };
+  const safe = [];
+  const unsafe = new Set();
+  for (const entry of entries) {
+    if (!mediaSourceForPath(entry.path)) unsafe.add(entry.path);
+    else safe.push(entry);
+  }
+  const failed = await recycleWindowsFiles(safe.map((entry) => entry.path));
+  const removed = [];
+  const remaining = [];
+  for (const entry of entries) {
+    if (unsafe.has(entry.path) || failed.has(entry.path)) {
+      remaining.push(entry);
+      continue;
+    }
+    removed.push(entry);
+  }
+  if (removed.length) {
+    const removedIds = new Set(removed.map((entry) => entry.id));
+    const removedPaths = new Set(removed.map((entry) => entry.path.toLowerCase()));
+    for (const source of state.sources) {
+      const lib = sourceLibraries.get(source.id);
+      if (!lib) continue;
+      lib.items = lib.items.filter((item) => !removedIds.has(item.id) && !removedPaths.has(String(item.path).toLowerCase()));
+    }
+    state.trash = remaining;
+    pruneTrashedMediaState([...removedIds]);
+    await saveState();
+    rebuildLibrary();
+    await saveCache();
+    const sourceIds = [...new Set(removed.map((entry) => entry.sourceId).filter(Boolean))];
+    if (sourceIds.length) {
+      scanAllSources({ sourceIds, force: true }).catch((err) => console.error('Post-trash scan failed:', err.message));
+    }
+  }
+  broadcast({ type: 'trash-update', trash: state.trash, library: currentLibrary, state: publicState() });
+  return { deleted: removed.length, failed: remaining.length, trash: state.trash, library: currentLibrary, state: publicState() };
 }
 
 function createLimiter(max) {
@@ -1649,6 +1769,7 @@ function publicState() {
     mediaStats: state.mediaStats,
     tags: state.tags,
     itemTags: state.itemTags,
+    trash: state.trash,
     settings: state.settings,
     lastPlayedId: state.lastPlayedId,
     watchActive: watchers.size > 0
@@ -1926,7 +2047,24 @@ async function readRawBody(req, limit) {
 }
 
 async function serveThumb(req, res, id) {
-  const item = itemById.get(id);
+  let item = itemById.get(id);
+  if (!item) {
+    // Trashed media leave the library, but their cached thumbnail may still be
+    // useful in the pending-delete list. Rebuild just enough metadata to find it.
+    const entry = (state.trash || []).find((row) => row.id === id);
+    if (entry) {
+      let stat = null;
+      try { stat = await fsp.stat(entry.path); } catch (err) { /* missing file */ }
+      item = {
+        id: entry.id,
+        path: entry.path,
+        name: entry.name,
+        size: Number(entry.size) || (stat ? stat.size : 0),
+        kind: entry.kind,
+        mtimeMs: Number(entry.mtimeMs) || (stat ? stat.mtimeMs : 0)
+      };
+    }
+  }
   if (!item) return sendJson(res, 404, { error: '媒体不存在' });
   const file = thumbFileFor(item);
   let stat;
@@ -3871,7 +4009,7 @@ async function handleApi(req, res, pathname, url) {
     try {
       const body = await readJsonBody(req);
       const dims = Number(body.dims) === 3 ? 3 : 2;
-      const result = await ai.map({ dims });
+      const result = await ai.map({ dims, force: body.force === true });
       if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法生成语义地图' });
       return sendJson(res, 200, result);
     } catch (err) { return sendJson(res, 400, { error: err.message }); }
@@ -4023,6 +4161,50 @@ async function handleApi(req, res, pathname, url) {
   if (pathname === '/api/thumbs' && method === 'DELETE') {
     const removed = await clearThumbFiles();
     return sendJson(res, 200, { ok: true, removed });
+  }
+  if (pathname === '/api/trash/add' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const rawIds = Array.isArray(body.ids) ? body.ids : (body.id ? [body.id] : []);
+    const ids = [...new Set(rawIds.map((value) => String(value || '')).filter(Boolean))];
+    const existing = new Set((state.trash || []).map((entry) => entry.id));
+    const entries = [];
+    for (const id of ids) {
+      if (existing.has(id)) continue;
+      const item = itemById.get(id);
+      if (!item) continue;
+      if (!mediaSourceForPath(item.path)) continue;
+      entries.push(trashEntryForItem(item));
+      existing.add(id);
+    }
+    if (entries.length) {
+      state.trash = [...entries, ...(state.trash || [])].slice(0, 5000);
+      await saveState();
+      rebuildLibrary();
+      broadcast({ type: 'trash-update', trash: state.trash, library: currentLibrary, state: publicState() });
+    }
+    return sendJson(res, 200, { ok: true, added: entries.length, trash: state.trash, library: currentLibrary, state: publicState() });
+  }
+  if (pathname === '/api/trash/restore' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const rawIds = Array.isArray(body.ids) ? body.ids : (body.id ? [body.id] : []);
+    const ids = new Set(rawIds.map((value) => String(value || '')).filter(Boolean));
+    const before = (state.trash || []).length;
+    state.trash = (state.trash || []).filter((entry) => !ids.has(entry.id));
+    const restored = before - state.trash.length;
+    if (restored) {
+      await saveState();
+      rebuildLibrary();
+      broadcast({ type: 'trash-update', trash: state.trash, library: currentLibrary, state: publicState() });
+    }
+    return sendJson(res, 200, { ok: true, restored, trash: state.trash, library: currentLibrary, state: publicState() });
+  }
+  if (pathname === '/api/trash/empty' && method === 'POST') {
+    try {
+      const result = await emptyTrashEntries();
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message || '无法删除媒体' });
+    }
   }
   if (pathname === '/api/reveal' && method === 'POST') {
     const body = await readJsonBody(req);
