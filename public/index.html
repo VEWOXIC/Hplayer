@@ -201,12 +201,21 @@
             <p class="eyebrow">SEMANTIC MAP</p>
             <div class="map-title-row"><h2>相似性地图</h2><span id="mapMeta" class="map-meta"></span></div>
             <p id="mapHint" class="map-sub">距离越近，画面越相似。悬停看预览，点击打开播放器。</p>
+            <form id="mapSearchForm" class="map-search" role="search">
+              <svg class="icon"><use href="#i-sparkles"></use></svg>
+              <input id="mapSearchInput" type="search" placeholder="在地图中搜索画面：夜景、海边日落、穿黑衣的人…" autocomplete="off" spellcheck="false">
+              <button type="submit" class="btn btn-primary btn-sm">高亮</button>
+            </form>
           </div>
           <div class="map-tools">
             <div id="mapScope" class="map-scope" role="group" aria-label="地图范围">
               <button type="button" class="active" data-map-scope="all">全部</button>
               <button type="button" data-map-scope="image">图片</button>
               <button type="button" data-map-scope="video">视频</button>
+            </div>
+            <div id="mapMode" class="map-scope map-mode" role="group" aria-label="地图维度">
+              <button type="button" class="active" data-map-mode="2d">2D</button>
+              <button type="button" data-map-mode="3d">3D</button>
             </div>
             <button id="mapReloadBtn" type="button" class="btn btn-ghost btn-sm" title="重新计算二维投影与聚类"><svg class="icon"><use href="#i-refresh"></use></svg>重新计算</button>
             <button id="mapPlayBtn" type="button" class="btn btn-primary btn-sm" disabled><svg class="icon"><use href="#i-shuffle"></use></svg><span id="mapPlayLabel">播放本簇</span></button>
@@ -215,6 +224,18 @@
         <div class="map-body">
           <div id="mapStage" class="map-stage">
             <canvas id="mapCanvas" class="map-canvas" aria-label="语义地图画布"></canvas>
+            <div id="mapPreview" class="map-preview" hidden>
+              <div id="mapPreviewMedia" class="map-preview-media"></div>
+              <div class="map-preview-foot"><span id="mapPreviewName"></span><span id="mapPreviewBadge">点击打开</span></div>
+            </div>
+            <div id="mapSearchResults" class="map-search-results" hidden>
+              <div class="map-results-head">
+                <strong id="mapResultsTitle">语义结果</strong>
+                <span id="mapResultsMeta"></span>
+                <button id="mapResultsClose" type="button" class="map-results-close" title="清除高亮">×</button>
+              </div>
+              <div id="mapResultsList" class="map-results-list"></div>
+            </div>
             <div id="mapTip" class="map-tip" hidden>
               <img id="mapTipImg" alt="">
               <strong id="mapTipName"></strong>
@@ -254,7 +275,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.18.5</span>
+        <span id="versionLabel" class="version">v0.18.6</span>
       </div>
     </footer>
   </div>

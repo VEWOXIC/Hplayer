@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.18.5"
+VERSION = "0.18.6"
 
 
 def log_event(payload):
@@ -1252,22 +1252,35 @@ class Service:
         ids, mat, meta = self.store.all_vectors(self.model_key)
         if len(ids) < 3:
             return {"ok": False, "error": "至少需要 3 个已索引媒体才能生成语义地图"}
+        try:
+            dims = int(payload.get("dims") or 2)
+        except (TypeError, ValueError):
+            dims = 2
+        dims = 3 if dims >= 3 else 2
         coords = None
         method = "umap"
         try:
             import umap
 
-            reducer = umap.UMAP(n_neighbors=min(15, max(2, len(ids) - 1)), min_dist=0.12, metric="cosine", random_state=7)
+            reducer = umap.UMAP(
+                n_neighbors=min(15, max(2, len(ids) - 1)),
+                min_dist=0.12,
+                metric="cosine",
+                random_state=7,
+                n_components=dims,
+            )
             coords = reducer.fit_transform(mat)
         except Exception:
             method = "pca"
             centered = mat - mat.mean(axis=0, keepdims=True)
             u, s, vt = np.linalg.svd(centered, full_matrices=False)
-            coords = centered @ vt[:2].T
+            coords = centered @ vt[:dims].T
         coords = np.asarray(coords, dtype=np.float32)
-        if coords.shape[1] < 2:
-            coords = np.hstack([coords, np.zeros((coords.shape[0], 1), dtype=np.float32)])
-        for axis in range(2):
+        if coords.ndim == 1:
+            coords = coords.reshape(-1, 1)
+        if coords.shape[1] < dims:
+            coords = np.hstack([coords, np.zeros((coords.shape[0], dims - coords.shape[1]), dtype=np.float32)])
+        for axis in range(dims):
             low = float(coords[:, axis].min())
             high = float(coords[:, axis].max())
             coords[:, axis] = (coords[:, axis] - low) / max(1e-8, high - low)
@@ -1297,6 +1310,7 @@ class Service:
                 "id": media_id,
                 "x": round(float(coords[idx, 0]), 5),
                 "y": round(float(coords[idx, 1]), 5),
+                "z": round(float(coords[idx, 2]), 5) if dims >= 3 else 0.0,
                 "cluster": cluster,
                 "kind": meta.get(media_id, {}).get("kind", ""),
             })
@@ -1304,7 +1318,7 @@ class Service:
             {"id": int(key), "count": int(value)}
             for key, value in sorted(counts.items(), key=lambda pair: -pair[1])
         ]
-        return {"ok": True, "method": method, "clusterMethod": cluster_method, "points": points, "clusters": clusters, "total": len(points)}
+        return {"ok": True, "method": method, "dims": dims, "clusterMethod": cluster_method, "points": points, "clusters": clusters, "total": len(points)}
 
 
 def build_prototypes(samples, max_k=3):

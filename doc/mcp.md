@@ -163,7 +163,7 @@ MCP 工具只调用 HolyPlayer 的 127.0.0.1 API，不直接读文件系统。
 
 正常时 stderr 会输出：
 
-    [holyplayer-mcp] HolyPlayer MCP server v0.18.5 ready
+    [holyplayer-mcp] HolyPlayer MCP server v0.18.6 ready
 
 stdout 只用于 JSON-RPC，不应该有日志。
 

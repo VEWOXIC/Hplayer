@@ -120,11 +120,18 @@ const state = {
   aiMapStamp: 0,
   aiMapSelected: null,
   mapScope: 'all',
+  mapMode: '2d',
   mapScale: 1,
   mapPanX: 0,
   mapPanY: 0,
   mapHoverId: null,
   mapLoading: false,
+  mapLoading3d: false,
+  aiMapData3d: null,
+  mapSearch: null,
+  mapSearchPending: '',
+  mapYaw: -0.52,
+  mapPitch: 0.26,
   semantic: {
     active: false,
     loading: false,
@@ -189,6 +196,16 @@ let suppressHoverPreview = false;
 let hoverSuppressArmed = false;
 const mapDrag = { active: false, moved: false, startX: 0, startY: 0, panX: 0, panY: 0, pointerId: null };
 let mapHoverRaf = 0;
+let mapThumbRaf = 0;
+let map3dFit = 1;
+const mapThumbCache = new Map();
+const mapThumbQueue = [];
+let mapThumbLoading = 0;
+let mapPreviewTimer = 0;
+let mapPreviewHideTimer = 0;
+let mapPreviewExpandTimer = 0;
+let mapPreviewItem = null;
+let mapPreviewHit = null;
 let hoverStageItem = null;
 let similarRequestToken = 0;
 let similarDrawerHome = null;
@@ -306,6 +323,8 @@ function cacheEls() {
     'mapView', 'mapMeta', 'mapHint', 'mapScope', 'mapReloadBtn', 'mapPlayBtn', 'mapStage', 'mapCanvas',
     'mapTip', 'mapTipImg', 'mapTipName', 'mapTipMeta', 'mapEmpty', 'mapEmptyTitle', 'mapEmptyText', 'mapEmptyBtn',
     'mapClusterCount', 'mapClusterList', 'mapZoomHint', 'mapPlayLabel',
+    'mapSearchForm', 'mapSearchInput', 'mapMode', 'mapPreview', 'mapPreviewMedia', 'mapPreviewName', 'mapPreviewBadge',
+    'mapSearchResults', 'mapResultsTitle', 'mapResultsMeta', 'mapResultsList', 'mapResultsClose',
     'playerSimilarBtn', 'similarDrawer', 'similarMeta', 'similarList', 'similarEmpty', 'similarCloseBtn',
     'settingAiEnabled', 'settingAiStatus', 'aiManageBtn'
   ].forEach((id) => { els[id] = document.getElementById(id); });
@@ -421,19 +440,42 @@ function bindUi() {
     state.aiTagTimer = setTimeout(() => loadAiTagPreview(null), 260);
   });
   els.aiTagApplyBtn.addEventListener('click', () => applyAiTag());
-  if (els.mapReloadBtn) els.mapReloadBtn.addEventListener('click', () => loadAiMap(true));
+  if (els.mapReloadBtn) els.mapReloadBtn.addEventListener('click', () => reloadMap(true));
   if (els.mapPlayBtn) els.mapPlayBtn.addEventListener('click', () => playMapCluster());
   if (els.mapScope) els.mapScope.addEventListener('click', (event) => {
     const button = event.target.closest('[data-map-scope]');
     if (!button) return;
     setMapScope(button.getAttribute('data-map-scope'));
   });
+  if (els.mapMode) els.mapMode.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-map-mode]');
+    if (!button) return;
+    setMapMode(button.getAttribute('data-map-mode'));
+  });
+  if (els.mapSearchForm) els.mapSearchForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    runMapSearch(els.mapSearchInput.value);
+  });
+  if (els.mapResultsClose) els.mapResultsClose.addEventListener('click', () => clearMapSearch());
+  if (els.mapSearchResults) els.mapSearchResults.addEventListener('click', (event) => {
+    const card = event.target.closest('[data-map-result]');
+    if (!card) return;
+    const item = state.itemMap.get(card.getAttribute('data-map-result'));
+    if (item) openMapResult(item);
+  });
+  if (els.mapPreview) {
+    els.mapPreview.addEventListener('mouseenter', () => clearTimeout(mapPreviewHideTimer));
+    els.mapPreview.addEventListener('mouseleave', () => scheduleMapPreviewHide());
+    els.mapPreview.addEventListener('click', () => {
+      if (mapPreviewItem) openMapItem(mapPreviewItem);
+    });
+  }
   if (els.mapCanvas) {
     els.mapCanvas.addEventListener('pointermove', handleMapPointerMove);
     els.mapCanvas.addEventListener('pointerdown', handleMapPointerDown);
     els.mapCanvas.addEventListener('pointerup', handleMapPointerUp);
     els.mapCanvas.addEventListener('pointercancel', () => { mapDrag.active = false; mapDrag.moved = false; els.mapCanvas.classList.remove('is-dragging'); hideMapTip(); });
-    els.mapCanvas.addEventListener('pointerleave', () => { if (!mapDrag.active) hideMapTip(); });
+    els.mapCanvas.addEventListener('pointerleave', () => { if (!mapDrag.active) { hideMapTip(); scheduleMapPreviewHide(); } });
     els.mapCanvas.addEventListener('dblclick', () => resetMapView());
     els.mapCanvas.addEventListener('wheel', handleMapWheel, { passive: false });
   }
@@ -634,6 +676,8 @@ function bindUi() {
   els.searchSuggest.addEventListener('click', (event) => {
     const semanticRow = event.target.closest('[data-suggest-semantic]');
     if (semanticRow) { triggerSemanticFromSuggest(searchSuggestState.query); return; }
+    const mapRow = event.target.closest('[data-suggest-map]');
+    if (mapRow) { triggerMapFromSuggest(searchSuggestState.query); return; }
     const allRow = event.target.closest('[data-suggest-all]');
     if (allRow) { applyRuleSearch(searchSuggestState.query); return; }
     const row = event.target.closest('[data-suggest-index]');
@@ -1046,7 +1090,9 @@ function applyLibraryState(library) {
   const libraryStamp = Number(library.scannedAt) || 0;
   if (state.aiMapStamp && state.aiMapStamp !== libraryStamp) {
     state.aiMapData = null;
+    state.aiMapData3d = null;
     state.aiMapSelected = null;
+    state.mapSearch = null;
     resetMapView();
   }
   state.aiMapStamp = libraryStamp;
@@ -1355,6 +1401,16 @@ function renderSearchSuggest(query) {
   copy.append(el('span', 'search-suggest-meta', aiInstalled() && aiEnabled() ? '用 SigLIP2 理解画面内容，边扫描边出结果' : '需要先在 AI 语义面板安装模型'));
   semantic.append(ai, copy, el('span', 'search-suggest-tag', 'AI'));
   box.append(semantic);
+  const mapRow = el('button', 'search-suggest-row search-suggest-map');
+  mapRow.type = 'button';
+  mapRow.dataset.suggestMap = '1';
+  const mapIcon = el('div', 'search-suggest-ai');
+  mapIcon.append(icon('map'));
+  const mapCopy = el('div', 'search-suggest-text');
+  mapCopy.append(el('strong', 'search-suggest-name', '在相似性地图中高亮「' + text + '」'));
+  mapCopy.append(el('span', 'search-suggest-meta', '打开语义地图，标出查询落点和最接近的画面'));
+  mapRow.append(mapIcon, mapCopy, el('span', 'search-suggest-tag', '地图'));
+  box.append(mapRow);
   const foot = el('div', 'search-suggest-foot');
   foot.append(el('span', '', '↑↓ 选择'), el('span', '', 'Enter 打开'), el('span', '', 'Esc 关闭'));
   box.append(foot);
@@ -1373,7 +1429,7 @@ function closeSearchSuggest() {
 
 function setSearchSuggestActive(index) {
   const count = searchSuggestState.rows.length;
-  if (index < 0 || index > count) return;
+  if (index < 0 || index > count + 1) return;
   searchSuggestState.active = index;
   if (!els.searchSuggest) return;
   Array.from(els.searchSuggest.querySelectorAll('[data-suggest-index]')).forEach((row) => {
@@ -1381,13 +1437,15 @@ function setSearchSuggestActive(index) {
   });
   const semantic = els.searchSuggest.querySelector('[data-suggest-semantic]');
   if (semantic) semantic.classList.toggle('is-active', index === count);
+  const mapRow = els.searchSuggest.querySelector('[data-suggest-map]');
+  if (mapRow) mapRow.classList.toggle('is-active', index === count + 1);
 }
 
 function moveSearchSuggest(delta) {
   const count = searchSuggestState.rows.length;
-  const total = count + 1;
+  const total = count + 2;
   let next = searchSuggestState.active;
-  if (next < 0) next = delta > 0 ? 0 : count;
+  if (next < 0) next = delta > 0 ? 0 : count + 1;
   else next = (next + delta + total) % total;
   setSearchSuggestActive(next);
 }
@@ -1401,6 +1459,18 @@ function triggerSemanticFromSuggest(query) {
   state.query = text;
   updateSearchAffordance();
   runSemanticSearch(text);
+}
+
+function triggerMapFromSuggest(query) {
+  const text = String(query || '').trim();
+  if (!text) return;
+  closeSearchSuggest();
+  clearTimeout(searchTimer);
+  els.searchInput.value = text;
+  state.query = text;
+  updateSearchAffordance();
+  openMapTab();
+  runMapSearch(text);
 }
 
 function applyRuleSearch(value) {
@@ -1421,6 +1491,10 @@ function chooseSearchEntry(entry, query) {
 }
 
 function activateSearchSuggestRow(index) {
+  if (index === searchSuggestState.rows.length + 1) {
+    triggerMapFromSuggest(searchSuggestState.query);
+    return;
+  }
   if (index >= searchSuggestState.rows.length) {
     triggerSemanticFromSuggest(searchSuggestState.query);
     return;
@@ -1877,7 +1951,7 @@ function updateStatus() {
   if (state.type === 'map') {
     const points = mapVisiblePoints();
     const clusters = mapClusters(points);
-    els.statText.textContent = state.aiMapData
+    els.statText.textContent = mapActiveData()
       ? '相似性地图 · ' + points.length + ' 个点 · ' + clusters.length + ' 簇' + sourceInfo
       : '相似性地图 · 等待生成' + sourceInfo;
     return;
@@ -2413,7 +2487,7 @@ function refreshTagViews() {
   const previousFilterKey = tagFilterKey();
   renderTagFilter();
   if (tagFilterKey() !== previousFilterKey) renderAll({ resetScroll: false, patch: true });
-  else if (state.type === 'map' && state.aiMapData) renderMapTab();
+  else if (state.type === 'map' && mapActiveData()) renderMapTab();
 }
 
 function ensureTagPopover() {
@@ -3886,8 +3960,18 @@ async function applyAiTag() {
   }
 }
 
+function mapActiveData() {
+  if (state.mapMode === '3d' && state.aiMapData3d) return state.aiMapData3d;
+  return state.aiMapData;
+}
+
+function mapActiveDims() {
+  const data = mapActiveData();
+  return data && Number(data.dims) === 3 ? 3 : 2;
+}
+
 function mapBasePoints() {
-  const data = state.aiMapData;
+  const data = mapActiveData();
   if (!data || !Array.isArray(data.points)) return [];
   return data.points.filter((point) => {
     const item = state.itemMap.get(point.id);
@@ -3990,12 +4074,17 @@ function renderMapTab(options = {}) {
   $$('#mapScope [data-map-scope]').forEach((button) => {
     button.classList.toggle('active', button.getAttribute('data-map-scope') === state.mapScope);
   });
+  $$('#mapMode [data-map-mode]').forEach((button) => {
+    button.classList.toggle('active', button.getAttribute('data-map-mode') === state.mapMode);
+  });
   updateStatus();
 
   const enabled = aiEnabled();
   const installed = aiInstalled();
   if (!enabled || !installed) {
     state.aiMapData = null;
+    state.aiMapData3d = null;
+    hideMapPreview();
     els.mapMeta.textContent = '尚未启用';
     els.mapHint.textContent = enabled
       ? '安装本地 AI 运行环境和模型后，就能按画面相似度生成地图。'
@@ -4011,20 +4100,26 @@ function renderMapTab(options = {}) {
     return;
   }
 
-  els.mapReloadBtn.disabled = !!state.mapLoading;
-  if (!state.aiMapData) {
-    els.mapMeta.textContent = state.mapLoading ? '正在生成…' : '等待生成';
-    els.mapHint.textContent = '把已索引媒体的语义向量降到二维，第一次生成可能需要几十秒。';
+  const activeData = mapActiveData();
+  const loading = state.mapMode === '3d' ? state.mapLoading3d : state.mapLoading;
+  els.mapReloadBtn.disabled = !!loading;
+  if (!activeData) {
+    hideMapPreview();
+    const is3d = state.mapMode === '3d';
+    els.mapMeta.textContent = loading ? (is3d ? '正在生成三维地图…' : '正在生成…') : '等待生成';
+    els.mapHint.textContent = is3d
+      ? '把已索引媒体的语义向量降到三维空间，第一次生成可能需要几十秒到一分钟。拖拽旋转，滚轮缩放。'
+      : '把已索引媒体的语义向量降到二维，第一次生成可能需要几十秒。';
     els.mapClusterCount.textContent = '—';
     els.mapClusterList.replaceChildren();
     els.mapPlayBtn.disabled = true;
     els.mapPlayLabel.textContent = '播放全部';
     els.mapZoomHint.hidden = true;
-    if (!state.mapLoading) {
-      showMapEmpty('还没有相似性地图', '按画面相似度把媒体铺成一张图。颜色代表不同的画面簇。', '生成地图', () => loadAiMap(true));
-      loadAiMap(false);
+    if (!loading) {
+      showMapEmpty(is3d ? '还没有三维地图' : '还没有相似性地图', is3d ? '在三维空间里查看画面簇，拖拽旋转视角。' : '按画面相似度把媒体铺成一张图。颜色代表不同的画面簇。', is3d ? '生成三维地图' : '生成地图', () => reloadMap(true));
+      reloadMap(false);
     } else {
-      showMapEmpty('正在生成相似性地图…', '模型会把每个已索引媒体的画面语义放到二维平面上。', null, null);
+      showMapEmpty(is3d ? '正在生成三维地图…' : '正在生成相似性地图…', is3d ? '模型会把每个已索引媒体的画面语义放到三维空间里。' : '模型会把每个已索引媒体的画面语义放到二维平面上。', null, null);
     }
     return;
   }
@@ -4036,20 +4131,23 @@ function renderMapTab(options = {}) {
     state.aiMapSelected = null;
   }
   const knownClusters = clusters.filter((cluster) => cluster.id >= 0).length;
-  const method = String(state.aiMapData.method || 'umap').toUpperCase();
-  const clusterMethod = state.aiMapData.clusterMethod === 'kmeans' ? 'KMeans 辅助分组' : 'HDBSCAN 密度聚类';
+  const method = String(activeData.method || 'umap').toUpperCase();
+  const clusterMethod = activeData.clusterMethod === 'kmeans' ? 'KMeans 辅助分组' : 'HDBSCAN 密度聚类';
   els.mapMeta.textContent = points.length
-    ? method + ' · ' + (all.length !== points.length ? points.length + ' / ' + all.length + ' 项 · ' : points.length + ' 项 · ') + (knownClusters ? knownClusters + ' 簇' : '未形成簇')
+    ? (state.mapMode === '3d' ? '3D · ' : '') + method + ' · ' + (all.length !== points.length ? points.length + ' / ' + all.length + ' 项 · ' : points.length + ' 项 · ') + (knownClusters ? knownClusters + ' 簇' : '未形成簇')
     : '这个范围没有点';
   els.mapMeta.title = clusterMethod;
   els.mapHint.textContent = points.length
-    ? '悬停查看缩略图，点击直接播放；右侧选择一簇后可以随机播放这一簇。滚轮缩放，拖拽平移，双击复位。'
+    ? (state.mapMode === '3d'
+      ? '拖拽旋转，滚轮缩放；高倍缩放下用缩略图替代圆点，悬停可预览。点击直接播放。'
+      : '滚轮放大后可看到缩略图，悬停预览；右侧选择一簇后可以随机播放这一簇。拖拽平移，双击复位。')
     : '换一个媒体类型，或清除标签筛选后再试。';
   els.mapClusterCount.textContent = points.length + ' 项 · ' + clusters.length + ' 簇';
   renderMapClusters(points, clusters);
   els.mapPlayBtn.disabled = !points.length;
   els.mapPlayLabel.textContent = state.aiMapSelected === null ? '播放全部' : '播放本簇';
   els.mapZoomHint.hidden = !points.length;
+  els.mapZoomHint.textContent = state.mapMode === '3d' ? '滚轮缩放 · 拖拽旋转 · 双击复位' : '滚轮缩放 · 拖拽平移 · 双击复位';
   if (!points.length) {
     clearMapCanvas();
     showMapEmpty('这个范围没有可展示的点', '换一个媒体类型，或清除标签筛选后再试。', null, null);
@@ -4109,10 +4207,12 @@ async function loadAiMap(force = false) {
   try {
     const data = await api('/api/ai/map', { body: {} });
     if (!data || !Array.isArray(data.points)) throw new Error('地图数据格式不正确');
+    data.dims = 2;
     state.aiMapData = { ...data, points: data.points };
     state.aiMapSelected = null;
     resetMapView();
     renderMapTab();
+    if (state.mapSearchPending) runMapSearch(state.mapSearchPending);
   } catch (err) {
     state.aiMapData = null;
     if (els.mapMeta) els.mapMeta.textContent = '生成失败';
@@ -4124,11 +4224,63 @@ async function loadAiMap(force = false) {
   }
 }
 
+async function loadAiMap3d(force = false) {
+  if (state.mapLoading3d) return;
+  if (!aiEnabled() || !aiInstalled()) { renderMapTab(); return; }
+  state.mapLoading3d = true;
+  if (force) {
+    state.aiMapData3d = null;
+    state.aiMapSelected = null;
+    resetMapView();
+  }
+  renderMapTab();
+  if (els.mapReloadBtn) els.mapReloadBtn.disabled = true;
+  try {
+    const data = await api('/api/ai/map', { body: { dims: 3 } });
+    if (!data || !Array.isArray(data.points)) throw new Error('三维地图数据格式不正确');
+    data.dims = 3;
+    state.aiMapData3d = { ...data, points: data.points };
+    state.aiMapSelected = null;
+    resetMapView();
+    renderMapTab();
+    if (state.mapSearchPending) runMapSearch(state.mapSearchPending);
+  } catch (err) {
+    state.aiMapData3d = null;
+    if (els.mapMeta) els.mapMeta.textContent = '生成失败';
+    if (els.mapHint) els.mapHint.textContent = err.message || '无法生成三维地图';
+    showMapEmpty('生成三维地图失败', err.message || '无法生成三维地图', '重试', () => loadAiMap3d(true));
+  } finally {
+    state.mapLoading3d = false;
+    if (els.mapReloadBtn) els.mapReloadBtn.disabled = false;
+  }
+}
+
+function reloadMap(force = false) {
+  if (state.mapMode === '3d') return loadAiMap3d(force);
+  return loadAiMap(force);
+}
+
+function setMapMode(mode) {
+  const next = mode === '3d' ? '3d' : '2d';
+  if (state.mapMode === next) return;
+  state.mapMode = next;
+  state.aiMapSelected = null;
+  state.mapSearch = null;
+  if (els.mapSearchResults) els.mapSearchResults.hidden = true;
+  hideMapPreview();
+  resetMapView();
+  renderMapTab();
+  if (next === '3d' && !state.aiMapData3d) loadAiMap3d(false);
+}
+
 function setMapScope(scope) {
   const next = ['all', 'image', 'video'].includes(scope) ? scope : 'all';
   if (state.mapScope === next) return;
   state.mapScope = next;
   state.aiMapSelected = null;
+  state.mapSearch = null;
+  if (els.mapSearchResults) els.mapSearchResults.hidden = true;
+  hideMapPreview();
   resetMapView();
   renderMapTab();
 }
@@ -4138,17 +4290,22 @@ function mapBounds(points) {
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
   for (const point of points) {
     const x = Number(point.x);
     const y = Number(point.y);
+    const z = Number(point.z) || 0;
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
-  if (!Number.isFinite(minX)) return { minX: 0, maxX: 1, minY: 0, maxY: 1 };
-  return { minX, maxX, minY, maxY };
+  if (!Number.isFinite(minX)) return { minX: 0, maxX: 1, minY: 0, maxY: 1, minZ: 0, maxZ: 1 };
+  return { minX, maxX, minY, maxY, minZ: Number.isFinite(minZ) ? minZ : 0, maxZ: Number.isFinite(maxZ) ? maxZ : 1 };
 }
 
 function mapProject(point, bounds) {
@@ -4160,15 +4317,80 @@ function mapProject(point, bounds) {
   };
 }
 
+function mapZBounds(points) {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const point of points) {
+    const z = Number(point.z) || 0;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minZ)) return { minZ: 0, maxZ: 1 };
+  return { minZ, maxZ };
+}
+
+function map3dProject(point, bounds) {
+  const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
+  const spanY = Math.max(1e-6, bounds.maxY - bounds.minY);
+  const zBottom = Number.isFinite(bounds.minZ) ? bounds.minZ : 0;
+  const zTop = Number.isFinite(bounds.maxZ) ? bounds.maxZ : 1;
+  const spanZ = Math.max(1e-6, zTop - zBottom);
+  const x = ((Number(point.x) - bounds.minX) / spanX) * 2 - 1;
+  const y = ((Number(point.y) - bounds.minY) / spanY) * 2 - 1;
+  const z = (((Number(point.z) || 0) - zBottom) / spanZ) * 2 - 1;
+  const cyaw = Math.cos(state.mapYaw);
+  const syaw = Math.sin(state.mapYaw);
+  const cp = Math.cos(state.mapPitch);
+  const sp = Math.sin(state.mapPitch);
+  const rx = x * cyaw + z * syaw;
+  const rz = -x * syaw + z * cyaw;
+  const ry = y * cp - rz * sp;
+  const depth = y * sp + rz * cp;
+  const persp = 1 / (1.9 - depth * 0.55);
+  return { x: rx * persp, y: ry * persp, depth, persp };
+}
+
+function map3dFitScale(geom, points, bounds) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const point of points) {
+    const p = map3dProject(point, bounds);
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const base = Math.min(geom.w, geom.h) * 0.36;
+  if (!Number.isFinite(spanX) || !Number.isFinite(spanY) || spanX < 1e-5 || spanY < 1e-5) return 1;
+  const fitX = (geom.w * 0.82) / (spanX * base);
+  const fitY = (geom.h * 0.82) / (spanY * base);
+  return clamp(Math.min(fitX, fitY), 0.7, 3.6);
+}
+
 function mapScreenPoint(point, geom, bounds) {
-  const project = mapProject(point, bounds);
   const cx = geom.w / 2;
   const cy = geom.h / 2;
+  if (state.mapMode === '3d' && mapActiveDims() === 3) {
+    const p = map3dProject(point, bounds);
+    const base = Math.min(geom.w, geom.h) * 0.36 * state.mapScale * map3dFit;
+    return {
+      x: cx + p.x * base + state.mapPanX,
+      y: cy + p.y * base + state.mapPanY,
+      depth: p.depth,
+      persp: p.persp,
+      scale: p.persp
+    };
+  }
+  const project = mapProject(point, bounds);
   const baseX = geom.pad + project.x * Math.max(1, geom.w - geom.pad * 2);
   const baseY = geom.pad + project.y * Math.max(1, geom.h - geom.pad * 2);
   return {
     x: cx + (baseX - cx) * state.mapScale + state.mapPanX,
-    y: cy + (baseY - cy) * state.mapScale + state.mapPanY
+    y: cy + (baseY - cy) * state.mapScale + state.mapPanY,
+    depth: 0,
+    persp: 1,
+    scale: 1
   };
 }
 
@@ -4190,6 +4412,130 @@ function sizeMapCanvas() {
   return { ctx, w: rect.width, h: rect.height, pad };
 }
 
+function scheduleMapDraw() {
+  if (mapThumbRaf) return;
+  mapThumbRaf = requestAnimationFrame(() => {
+    mapThumbRaf = 0;
+    drawMap();
+  });
+}
+
+function requestMapThumb(item) {
+  const cached = mapThumbCache.get(item.id);
+  if (cached) return cached;
+  const entry = { status: 'pending', img: null };
+  mapThumbCache.set(item.id, entry);
+  mapThumbQueue.push(item);
+  pumpMapThumbQueue();
+  return entry;
+}
+
+function pumpMapThumbQueue() {
+  while (mapThumbLoading < 6 && mapThumbQueue.length) {
+    const item = mapThumbQueue.shift();
+    mapThumbLoading += 1;
+    getThumb(item, { priority: false }).then((url) => {
+      if (!url) throw new Error('no thumb');
+      const image = new Image();
+      image.decoding = 'async';
+      image.onload = () => {
+        mapThumbCache.set(item.id, { status: 'ready', img: image });
+        mapThumbLoading = Math.max(0, mapThumbLoading - 1);
+        pumpMapThumbQueue();
+        scheduleMapDraw();
+      };
+      image.onerror = () => {
+        mapThumbCache.set(item.id, { status: 'failed', img: null });
+        mapThumbLoading = Math.max(0, mapThumbLoading - 1);
+        pumpMapThumbQueue();
+      };
+      image.src = url;
+    }).catch(() => {
+      mapThumbCache.set(item.id, { status: 'failed', img: null });
+      mapThumbLoading = Math.max(0, mapThumbLoading - 1);
+      pumpMapThumbQueue();
+    });
+  }
+}
+
+function drawMapThumb(ctx, screen, item, size, color, selected) {
+  const cached = requestMapThumb(item);
+  const half = size / 2;
+  if (cached.status !== 'ready') {
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(screen.x, screen.y, Math.max(3, size * 0.22), 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  const x = screen.x - half;
+  const y = screen.y - half;
+  const radius = Math.max(3, size * 0.12);
+  ctx.save();
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, size, size, radius);
+  else ctx.rect(x, y, size, size);
+  ctx.clip();
+  ctx.globalAlpha = 1;
+  try { ctx.drawImage(cached.img, x, y, size, size); } catch (err) { /* ignore */ }
+  ctx.restore();
+  ctx.globalAlpha = selected ? 1 : 0.92;
+  ctx.strokeStyle = selected ? '#ffe39a' : color;
+  ctx.lineWidth = selected ? 1.8 : 1.1;
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, size, size, radius);
+  else ctx.rect(x, y, size, size);
+  ctx.stroke();
+  if (item.kind === 'video') {
+    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = 'rgba(8,10,14,.66)';
+    ctx.beginPath();
+    ctx.arc(screen.x, screen.y, Math.max(4, size * 0.16), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.moveTo(screen.x - size * 0.05, screen.y - size * 0.07);
+    ctx.lineTo(screen.x - size * 0.05, screen.y + size * 0.07);
+    ctx.lineTo(screen.x + size * 0.07, screen.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawMapSearchMark(ctx, geom, bounds, points) {
+  const search = state.mapSearch;
+  if (!search || !search.landing) return;
+  const landing = search.landing;
+  const screen = mapScreenPoint(landing, geom, bounds);
+  if (!Number.isFinite(screen.x) || !Number.isFinite(screen.y)) return;
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.strokeStyle = '#ffe39a';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(screen.x, screen.y, 13, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.5;
+  ctx.beginPath();
+  ctx.arc(screen.x, screen.y, 22, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(screen.x - 7, screen.y); ctx.lineTo(screen.x + 7, screen.y);
+  ctx.moveTo(screen.x, screen.y - 7); ctx.lineTo(screen.x, screen.y + 7);
+  ctx.stroke();
+  ctx.globalAlpha = 0.88;
+  ctx.fillStyle = '#ffe39a';
+  ctx.font = '11px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('查询落点（近似）', screen.x, screen.y + 38);
+  ctx.restore();
+  if (els.mapSearchResults) {
+    els.mapSearchResults.classList.toggle('is-top', screen.y > geom.h * 0.56);
+  }
+}
+
 function drawMap() {
   if (!els.mapCanvas || els.mapView.hidden) return;
   const geom = sizeMapCanvas();
@@ -4202,47 +4548,98 @@ function drawMap() {
   const clusters = mapClusters(points);
   const colorById = new Map(clusters.map((cluster) => [String(cluster.id), cluster.color]));
   const selectedKey = state.aiMapSelected === null ? null : String(state.aiMapSelected);
+  const search = state.mapSearch;
+  const hitIds = search ? search.ids : null;
   const baseRadius = clamp(2.15 * Math.sqrt(state.mapScale), 2.15, 4.6);
   const hasSelection = selectedKey !== null;
-
+  const is3d = state.mapMode === '3d' && mapActiveDims() === 3;
+  if (is3d) map3dFit = map3dFitScale(geom, points, bounds);
+  const thumbThreshold = is3d ? 2.6 : 2.1;
+  const showThumbs = state.mapScale >= thumbThreshold;
+  const thumbSize = showThumbs ? clamp(18 + (state.mapScale - thumbThreshold) * 9, 34, 72) : 0;
+  const occupied = new Set();
+  let thumbDrawn = 0;
+  const drawPoints = [];
   for (const point of points) {
-    if (hasSelection && String(point.cluster) === selectedKey) continue;
     const screen = mapScreenPoint(point, geom, bounds);
-    ctx.globalAlpha = hasSelection ? 0.09 : 0.14;
-    ctx.fillStyle = colorById.get(String(point.cluster)) || '#7c9cff';
+    const isHit = hitIds ? hitIds.has(point.id) : false;
+    const isSelected = search ? isHit : (!hasSelection || String(point.cluster) === selectedKey);
+    drawPoints.push({ point, screen, isHit, isSelected, color: colorById.get(String(point.cluster)) || '#7c9cff' });
+  }
+  if (is3d) drawPoints.sort((a, b) => a.screen.depth - b.screen.depth);
+
+  for (const entry of drawPoints) {
+    if (entry.isSelected) continue;
+    ctx.globalAlpha = search ? 0.08 : (hasSelection ? 0.09 : 0.14);
+    ctx.fillStyle = entry.color;
     ctx.beginPath();
-    ctx.arc(screen.x, screen.y, baseRadius * 0.78, 0, Math.PI * 2);
+    ctx.arc(entry.screen.x, entry.screen.y, baseRadius * 0.78, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  for (const point of points) {
-    const isSelected = !hasSelection || String(point.cluster) === selectedKey;
-    if (!isSelected) continue;
-    const screen = mapScreenPoint(point, geom, bounds);
-    const color = colorById.get(String(point.cluster)) || '#7c9cff';
-    ctx.globalAlpha = 0.16;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, baseRadius * 2.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = state.mapHoverId === point.id ? 1 : 0.94;
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, baseRadius, 0, Math.PI * 2);
-    ctx.fill();
+  for (const entry of drawPoints) {
+    if (!entry.isSelected) continue;
+    const { point, screen } = entry;
+    let drewThumb = false;
+    let thumbDrawSize = 0;
+    if (showThumbs) {
+      if (screen.x < -thumbSize || screen.x > w + thumbSize || screen.y < -thumbSize || screen.y > h + thumbSize) continue;
+      const size = clamp(thumbSize * (0.88 + 0.12 * Math.min(1.25, screen.persp || 1)), 34, 84);
+      const cellX = Math.floor(screen.x / (size + 7));
+      const cellY = Math.floor(screen.y / (size + 7));
+      const key = cellX + ':' + cellY;
+      if (!occupied.has(key) && thumbDrawn < 90) {
+        occupied.add(key);
+        const item = state.itemMap.get(point.id);
+        if (item) {
+          drawMapThumb(ctx, screen, item, size, entry.color, entry.isHit);
+          thumbDrawn += 1;
+          drewThumb = true;
+          thumbDrawSize = size;
+        }
+      }
+      if (!drewThumb) {
+        ctx.globalAlpha = 0.26;
+        ctx.fillStyle = entry.color;
+        ctx.beginPath();
+        ctx.arc(screen.x, screen.y, Math.max(1.6, baseRadius * 0.55), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = entry.color;
+      ctx.beginPath();
+      ctx.arc(screen.x, screen.y, baseRadius * 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = state.mapHoverId === point.id ? 1 : 0.94;
+      ctx.beginPath();
+      ctx.arc(screen.x, screen.y, baseRadius * (entry.isHit ? 1.3 : 1), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const ringRadius = drewThumb ? thumbDrawSize * 0.62 : Math.max(baseRadius + 5, baseRadius);
+    if (entry.isHit) {
+      ctx.globalAlpha = 0.95;
+      ctx.strokeStyle = '#ffe39a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(screen.x, screen.y, ringRadius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     if (state.mapHoverId === point.id) {
       ctx.globalAlpha = 0.95;
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(screen.x, screen.y, baseRadius + 4.5, 0, Math.PI * 2);
+      ctx.arc(screen.x, screen.y, ringRadius + 2.5, 0, Math.PI * 2);
       ctx.stroke();
     }
   }
   ctx.globalAlpha = 1;
+  drawMapSearchMark(ctx, geom, bounds, points);
 }
 
 function mapPointAt(clientX, clientY) {
-  if (!els.mapCanvas || !state.aiMapData) return null;
+  if (!els.mapCanvas || !mapActiveData()) return null;
   const geom = sizeMapCanvas();
   if (!geom) return null;
   const rect = els.mapCanvas.getBoundingClientRect();
@@ -4282,9 +4679,12 @@ function updateMapHover(clientX, clientY) {
   }
   if (!hit) {
     if (els.mapTip) els.mapTip.hidden = true;
+    if (!mapPreviewItem || !els.mapPreview || els.mapPreview.hidden) scheduleMapPreviewHide();
     return;
   }
+  clearTimeout(mapPreviewHideTimer);
   showMapTip(hit);
+  scheduleMapPreview(hit);
 }
 
 function showMapTip(hit) {
@@ -4320,16 +4720,142 @@ function hideMapTip(redraw = true) {
   if (els.mapTip) els.mapTip.hidden = true;
   const hadHover = state.mapHoverId !== null;
   state.mapHoverId = null;
-  if (redraw && hadHover && state.type === 'map' && state.aiMapData) drawMap();
+  if (redraw && hadHover && state.type === 'map' && mapActiveData()) drawMap();
+}
+
+function positionMapPreview() {
+  if (!els.mapPreview || !els.mapStage || !mapPreviewHit) return;
+  const stageRect = els.mapStage.getBoundingClientRect();
+  const expanded = els.mapPreview.classList.contains('is-expanded');
+  const width = expanded ? 320 : 190;
+  const height = expanded ? 330 : 190;
+  let left = mapPreviewHit.screen.x + 22;
+  if (left + width > stageRect.width - 10) left = mapPreviewHit.screen.x - width - 22;
+  left = clamp(left, 10, Math.max(10, stageRect.width - width - 10));
+  let top = mapPreviewHit.screen.y - height * 0.35;
+  top = clamp(top, 10, Math.max(10, stageRect.height - height - 10));
+  els.mapPreview.style.left = left + 'px';
+  els.mapPreview.style.top = top + 'px';
+}
+
+function scheduleMapPreview(hit) {
+  if (!hit || state.mapScale < 1.5) { hideMapPreview(); return; }
+  if (mapPreviewItem && mapPreviewItem.id === hit.point.id && els.mapPreview && !els.mapPreview.hidden) {
+    mapPreviewHit = hit;
+    positionMapPreview();
+    return;
+  }
+  clearTimeout(mapPreviewTimer);
+  mapPreviewHit = hit;
+  mapPreviewTimer = setTimeout(() => showMapPreview(hit), 260);
+}
+
+function scheduleMapPreviewHide() {
+  if (!els.mapPreview || els.mapPreview.hidden) return;
+  clearTimeout(mapPreviewHideTimer);
+  mapPreviewHideTimer = setTimeout(() => hideMapPreview(), 180);
+}
+
+function showMapPreview(hit) {
+  if (!hit || !els.mapPreview || !els.mapPreviewMedia) return;
+  const item = state.itemMap.get(hit.point.id);
+  if (!item || state.type !== 'map' || state.mapScale < 1.5) return;
+  clearTimeout(mapPreviewHideTimer);
+  clearTimeout(mapPreviewExpandTimer);
+  mapPreviewTimer = 0;
+  mapPreviewItem = item;
+  mapPreviewHit = hit;
+  els.mapPreviewMedia.replaceChildren();
+  els.mapPreview.classList.remove('is-expanded', 'is-video', 'is-image');
+  if (item.kind === 'video') {
+    const video = document.createElement('video');
+    video.src = mediaUrl(item);
+    video.autoplay = true;
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    els.mapPreviewMedia.append(video);
+    els.mapPreview.classList.add('is-video');
+    video.play().catch(() => {});
+    mapPreviewExpandTimer = setTimeout(() => {
+      if (!mapPreviewItem || mapPreviewItem.id !== item.id || !els.mapPreview || els.mapPreview.hidden) return;
+      els.mapPreview.classList.add('is-expanded');
+      positionMapPreview();
+      const playing = els.mapPreviewMedia.querySelector('video');
+      if (playing) {
+        playing.muted = false;
+        playing.volume = 0.85;
+        playing.play().catch(() => { playing.muted = true; });
+      }
+    }, 1500);
+  } else {
+    const img = document.createElement('img');
+    img.alt = item.name;
+    els.mapPreviewMedia.append(img);
+    els.mapPreview.classList.add('is-image');
+    getThumb(item, { priority: true }).then((url) => {
+      if (mapPreviewItem && mapPreviewItem.id === item.id && img.isConnected) img.src = url || mediaUrl(item);
+    }).catch(() => {
+      if (mapPreviewItem && mapPreviewItem.id === item.id && img.isConnected) img.src = mediaUrl(item);
+    });
+    mapPreviewExpandTimer = setTimeout(() => {
+      if (mapPreviewItem && mapPreviewItem.id === item.id && els.mapPreview && !els.mapPreview.hidden) {
+        els.mapPreview.classList.add('is-expanded');
+        positionMapPreview();
+      }
+    }, 1200);
+  }
+  els.mapPreviewName.textContent = item.name;
+  els.mapPreview.hidden = false;
+  positionMapPreview();
+}
+
+function hideMapPreview() {
+  clearTimeout(mapPreviewTimer);
+  clearTimeout(mapPreviewHideTimer);
+  clearTimeout(mapPreviewExpandTimer);
+  mapPreviewTimer = 0;
+  mapPreviewItem = null;
+  mapPreviewHit = null;
+  if (!els.mapPreview) return;
+  const video = els.mapPreviewMedia ? els.mapPreviewMedia.querySelector('video') : null;
+  if (video) {
+    try { video.pause(); } catch (err) { /* ignore */ }
+    video.removeAttribute('src');
+    try { video.load(); } catch (err) { /* ignore */ }
+  }
+  if (els.mapPreviewMedia) els.mapPreviewMedia.replaceChildren();
+  els.mapPreview.hidden = true;
+  els.mapPreview.classList.remove('is-expanded', 'is-video', 'is-image');
+}
+
+function openMapItem(item) {
+  if (!item) return;
+  const points = mapVisiblePoints();
+  const ids = points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
+  if (!ids.length) return;
+  let index = ids.findIndex((entry) => entry.id === item.id);
+  if (index < 0) { ids.unshift(item); index = 0; }
+  hideMapPreview();
+  closeTagPopover(0);
+  closeStackPopover(0);
+  player.open(ids, index, { source: '相似性地图' });
 }
 
 function handleMapPointerMove(event) {
-  if (!state.aiMapData || els.mapView.hidden) return;
+  if (!mapActiveData() || els.mapView.hidden) return;
   if (mapDrag.active) {
     const dx = event.clientX - mapDrag.startX;
     const dy = event.clientY - mapDrag.startY;
     if (Math.hypot(dx, dy) > 3) mapDrag.moved = true;
-    if (mapDrag.moved && state.mapScale > 1) {
+    if (mapDrag.moved && state.mapMode === '3d') {
+      state.mapYaw = mapDrag.yaw + dx * 0.007;
+      state.mapPitch = clamp(mapDrag.pitch + dy * 0.006, -1.1, 1.1);
+      hideMapTip(false);
+      hideMapPreview();
+      drawMap();
+    } else if (mapDrag.moved && state.mapScale > 1) {
       state.mapPanX = mapDrag.panX + dx;
       state.mapPanY = mapDrag.panY + dy;
       clampMapPan();
@@ -4341,19 +4867,22 @@ function handleMapPointerMove(event) {
 }
 
 function handleMapPointerDown(event) {
-  if (event.button !== 0 || !state.aiMapData || els.mapView.hidden) return;
+  if (event.button !== 0 || !mapActiveData() || els.mapView.hidden) return;
   mapDrag.active = true;
   mapDrag.moved = false;
   mapDrag.startX = event.clientX;
   mapDrag.startY = event.clientY;
   mapDrag.panX = state.mapPanX;
   mapDrag.panY = state.mapPanY;
+  mapDrag.yaw = state.mapYaw;
+  mapDrag.pitch = state.mapPitch;
   mapDrag.pointerId = event.pointerId;
   if (els.mapCanvas.setPointerCapture) {
     try { els.mapCanvas.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
   }
   els.mapCanvas.classList.add('is-dragging');
   hideMapTip(false);
+  hideMapPreview();
 }
 
 function handleMapPointerUp(event) {
@@ -4379,7 +4908,7 @@ function clampMapPan() {
 }
 
 function handleMapWheel(event) {
-  if (!state.aiMapData || els.mapView.hidden) return;
+  if (!mapActiveData() || els.mapView.hidden) return;
   event.preventDefault();
   if (!els.mapCanvas) return;
   const rect = els.mapCanvas.getBoundingClientRect();
@@ -4402,6 +4931,7 @@ function handleMapWheel(event) {
   state.mapPanY = my - cy - worldY * nextScale;
   clampMapPan();
   hideMapTip(false);
+  hideMapPreview();
   drawMap();
 }
 
@@ -4410,26 +4940,24 @@ function resetMapView() {
   state.mapPanX = 0;
   state.mapPanY = 0;
   state.mapHoverId = null;
+  state.mapYaw = -0.52;
+  state.mapPitch = 0.26;
+  map3dFit = 1;
   mapDrag.active = false;
   mapDrag.moved = false;
   if (els.mapTip) els.mapTip.hidden = true;
+  hideMapPreview();
   drawMap();
 }
 
 function openMapAt(clientX, clientY) {
   const hit = mapPointAt(clientX, clientY);
   if (!hit) return;
-  const points = mapVisiblePoints();
-  const ids = points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
-  if (!ids.length) return;
-  const index = Math.max(0, ids.findIndex((item) => item.id === hit.point.id));
-  closeTagPopover(0);
-  closeStackPopover(0);
-  player.open(ids, index, { source: '相似性地图' });
+  openMapItem(state.itemMap.get(hit.point.id));
 }
 
 function playMapCluster() {
-  if (!state.aiMapData) return;
+  if (!mapActiveData()) return;
   const points = mapVisiblePoints().filter((point) => state.aiMapSelected === null || String(point.cluster) === String(state.aiMapSelected));
   const pool = points.map((point) => state.itemMap.get(point.id)).filter(Boolean);
   if (!pool.length) { toast('这个簇里没有可播放的媒体', { type: 'error' }); return; }
@@ -4448,10 +4976,132 @@ function playMapCluster() {
   player.open(pool, 0, { source: '相似性地图 · ' + label });
 }
 
+async function runMapSearch(query) {
+  const text = String(query || '').trim();
+  if (!text) return;
+  if (!aiEnabled() || !aiInstalled()) {
+    toast('需要先开启并安装本地 AI', { type: 'error' });
+    return;
+  }
+  if (state.type !== 'map') openMapTab();
+  els.mapSearchInput.value = text;
+  const data = mapActiveData();
+  if (!data) {
+    state.mapSearchPending = text;
+    reloadMap(false);
+    return;
+  }
+  state.mapSearchPending = '';
+  if (els.mapSearchResults) els.mapSearchResults.hidden = false;
+  if (els.mapResultsTitle) els.mapResultsTitle.textContent = '语义：' + text;
+  if (els.mapResultsMeta) els.mapResultsMeta.textContent = '正在搜索…';
+  if (els.mapResultsList) els.mapResultsList.replaceChildren();
+  try {
+    const result = await api('/api/ai/search', { body: { query: text, limit: 120 } });
+    const pointIds = new Set(mapVisiblePoints().map((point) => point.id));
+    const rows = (result.items || [])
+      .filter((row) => row && pointIds.has(row.id) && state.itemMap.has(row.id))
+      .sort((a, b) => Number(b.score) - Number(a.score));
+    if (!rows.length) {
+      state.mapSearch = null;
+      if (els.mapResultsMeta) els.mapResultsMeta.textContent = '没有命中当前范围';
+      drawMap();
+      toast('这个范围里没有语义命中的媒体');
+      return;
+    }
+    const scoreMap = new Map(rows.map((row) => [row.id, Number(row.score) || 0]));
+    const top = rows.slice(0, 30);
+    const minScore = Math.min(...top.map((row) => Number(row.score) || 0));
+    const pointsById = new Map(mapVisiblePoints().map((point) => [point.id, point]));
+    let wx = 0;
+    let wy = 0;
+    let wz = 0;
+    let wsum = 0;
+    for (const row of top) {
+      const point = pointsById.get(row.id);
+      if (!point) continue;
+      const weight = Math.pow(Math.max(0.001, (Number(row.score) || 0) - minScore), 2);
+      wx += Number(point.x) * weight;
+      wy += Number(point.y) * weight;
+      wz += (Number(point.z) || 0) * weight;
+      wsum += weight;
+    }
+    const landing = wsum > 0 ? { x: wx / wsum, y: wy / wsum, z: wz / wsum } : null;
+    state.mapSearch = {
+      query: text,
+      rows,
+      ids: new Set(rows.map((row) => row.id)),
+      scoreMap,
+      landing,
+      total: rows.length
+    };
+    renderMapSearchResults();
+    drawMap();
+  } catch (err) {
+    if (els.mapResultsMeta) els.mapResultsMeta.textContent = err.message || '搜索失败';
+    toast(err.message || '地图语义搜索失败', { type: 'error' });
+  }
+}
+
+function renderMapSearchResults() {
+  const search = state.mapSearch;
+  if (!search || !els.mapResultsList) return;
+  if (els.mapSearchResults) els.mapSearchResults.hidden = false;
+  if (els.mapResultsTitle) els.mapResultsTitle.textContent = '语义：' + search.query;
+  if (els.mapResultsMeta) els.mapResultsMeta.textContent = '命中 ' + search.total + ' 项 · 前 ' + Math.min(search.rows.length, 24) + ' 项';
+  els.mapResultsList.replaceChildren();
+  for (const row of search.rows.slice(0, 24)) {
+    const item = state.itemMap.get(row.id);
+    if (!item) continue;
+    const card = el('button', 'map-result-card');
+    card.type = 'button';
+    card.dataset.mapResult = item.id;
+    const thumb = el('div', 'map-result-thumb');
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    thumb.append(img);
+    const score = Math.round((Number(row.score) || 0) * 100);
+    thumb.append(el('span', 'map-result-score', score + '%'));
+    const text = el('div', 'map-result-text');
+    text.append(el('strong', 'map-result-name', item.name));
+    text.append(el('span', 'map-result-meta', (item.kind === 'video' ? '视频' : '图片') + (item.duration ? ' · ' + formatDuration(item.duration) : '')));
+    card.append(thumb, text);
+    getThumb(item, { priority: false }).then((url) => {
+      if (url && img.isConnected) img.src = url;
+    }).catch(() => {});
+    els.mapResultsList.append(card);
+  }
+}
+
+function openMapResult(item) {
+  if (!item) return;
+  const search = state.mapSearch;
+  const rows = search ? search.rows.map((row) => state.itemMap.get(row.id)).filter(Boolean) : [];
+  const ids = rows.length ? rows : mapVisiblePoints().map((point) => state.itemMap.get(point.id)).filter(Boolean);
+  let index = ids.findIndex((entry) => entry.id === item.id);
+  if (index < 0) { ids.unshift(item); index = 0; }
+  hideMapPreview();
+  closeTagPopover(0);
+  closeStackPopover(0);
+  player.open(ids, index, { source: '相似性地图 · 语义「' + (search ? search.query : '') + '」' });
+}
+
+function clearMapSearch() {
+  state.mapSearch = null;
+  if (els.mapSearchResults) {
+    els.mapSearchResults.hidden = true;
+    els.mapSearchResults.classList.remove('is-top');
+  }
+  if (els.mapResultsList) els.mapResultsList.replaceChildren();
+  drawMap();
+}
+
 function hideMapLayer() {
   if (!els.mapView) return;
   els.mapView.hidden = true;
   if (els.mapTip) els.mapTip.hidden = true;
+  hideMapPreview();
   if (mapHoverRaf) { cancelAnimationFrame(mapHoverRaf); mapHoverRaf = 0; }
   state.mapHoverId = null;
   mapDrag.active = false;

@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.18.5';
+const VERSION = '0.18.6';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -3869,7 +3869,9 @@ async function handleApi(req, res, pathname, url) {
   if (pathname === '/api/ai/map' && method === 'POST') {
     if (!state.settings.ai.enabled) return sendJson(res, 400, { error: '请先开启 AI 语义模块' });
     try {
-      const result = await ai.map({});
+      const body = await readJsonBody(req);
+      const dims = Number(body.dims) === 3 ? 3 : 2;
+      const result = await ai.map({ dims });
       if (result && result.ok === false) return sendJson(res, 400, { error: result.error || '无法生成语义地图' });
       return sendJson(res, 200, result);
     } catch (err) { return sendJson(res, 400, { error: err.message }); }
