@@ -26,7 +26,8 @@
 
   const root = document.createElement('div');
   root.id = 'hplayer-grab-root';
-  root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+  // 零尺寸容器：避免在 Telegram 页面上多出一个全屏合成层，减少滚动/动画卡顿。
+  root.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
   const shadow = root.attachShadow({ mode: 'open' });
   shadow.innerHTML = [
     '<style>',
@@ -38,9 +39,9 @@
     '.btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 0; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #6f86ff, #8f6bff); box-shadow: 0 8px 24px rgba(111,134,255,.4); }',
     '.btn:disabled { opacity: .6; cursor: default; }',
     '.dot { width: 7px; height: 7px; border-radius: 50%; background: #7dffa1; }',
-    '.picker { position: fixed; inset: 0; z-index: 2147483647; pointer-events: auto; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.68); backdrop-filter: blur(10px); }',
+    '.picker { position: fixed; inset: 0; z-index: 2147483647; pointer-events: auto; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.84); }',
     '.picker[hidden] { display: none; }',
-    '.picker-card { width: min(880px, 100%); max-height: min(820px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
+    '.picker-card { width: min(940px, 100%); max-height: min(860px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
     '.picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 12px; }',
     '.picker-head strong { display: block; font-size: 16px; letter-spacing: .01em; }',
     '.picker-sub { margin: 5px 0 0; color: #98a3bb; font-size: 12px; line-height: 1.55; }',
@@ -59,13 +60,15 @@
     '.picker-group-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: #dce3f4; }',
     '.picker-group-meta { flex: none; color: #8794ad; font-size: 11px; }',
     '.picker-rows { display: flex; flex-direction: column; }',
-    '.picker-row { display: grid; grid-template-columns: 22px 92px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid rgba(255,255,255,.055); cursor: pointer; }',
+    '.picker-row { display: grid; grid-template-columns: 22px 112px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid rgba(255,255,255,.055); cursor: pointer; }',
     '.picker-row:hover { background: rgba(127,147,255,.08); }',
     '.picker-row.is-off { opacity: .48; }',
-    '.picker-thumb { width: 92px; height: 92px; border-radius: 10px; overflow: hidden; background: #1a2030; display: flex; align-items: center; justify-content: center; color: #91a0bd; font-size: 10px; font-weight: 600; }',
+    '.picker-thumb { position: relative; width: 112px; height: 112px; border-radius: 10px; overflow: hidden; background: #1a2030; display: flex; align-items: center; justify-content: center; color: #91a0bd; font-size: 10px; font-weight: 600; }',
     '.picker-thumb img, .picker-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }',
-    '.picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #e1e7f5; }',
-    '.picker-meta { margin-top: 3px; color: #8592aa; font-size: 11.5px; }',
+    '.picker-play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }',
+    '.picker-play span { width: 34px; height: 34px; padding-left: 3px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(8,12,20,.68); color: #fff; font-size: 15px; box-shadow: 0 2px 10px rgba(0,0,0,.4); }',
+    '.picker-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #e1e7f5; }',
+    '.picker-meta { display: block; margin-top: 3px; color: #8592aa; font-size: 11.5px; }',
     '.picker-badge { color: #9fb1ff; font-size: 11px; white-space: nowrap; }',
     '.picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid rgba(255,255,255,.08); }',
     '.picker-hint { color: #8794ad; font-size: 11px; line-height: 1.45; }',
@@ -74,7 +77,7 @@
     '.picker-btn:hover { background: rgba(255,255,255,.12); }',
     '.picker-btn.primary { border-color: transparent; background: linear-gradient(135deg, #6f86ff, #8f6bff); color: #fff; }',
     '.picker-btn:disabled { opacity: .45; cursor: default; }',
-    '@media (max-width: 520px) { .picker { padding: 8px; } .picker-card { max-height: calc(100vh - 16px); } .picker-head { padding: 14px 14px 10px; } .picker-source, .picker-tools { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; } .picker-list { padding-left: 10px; padding-right: 10px; } .picker-foot { padding: 10px 14px 12px; } .picker-hint { display: none; } .picker-row { grid-template-columns: 22px 72px minmax(0,1fr); } .picker-thumb { width: 72px; height: 72px; } .picker-badge { display: none; } }',
+    '@media (max-width: 520px) { .picker { padding: 8px; } .picker-card { max-height: calc(100vh - 16px); } .picker-head { padding: 14px 14px 10px; } .picker-source, .picker-tools { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; } .picker-list { padding-left: 10px; padding-right: 10px; } .picker-foot { padding: 10px 14px 12px; } .picker-hint { display: none; } .picker-row { grid-template-columns: 22px 80px minmax(0,1fr); } .picker-thumb { width: 80px; height: 80px; } .picker-badge { display: none; } }',
     '</style>',
     '<div class="wrap">',
     '  <div class="picker" hidden>',
@@ -178,25 +181,62 @@
   }
 
   let pickerVideoObserver = null;
+
+  function loadPickerVideo(video) {
+    if (!video.dataset.src) return;
+    const src = video.dataset.src;
+    delete video.dataset.src;
+    // preload=none 时只设 src 不会触发元数据加载，缩略图会一直空白。
+    // 进入可视区后再用 metadata 模式真正拉流，并 seek 到第一帧。
+    video.preload = 'metadata';
+    video.src = src;
+    try { video.load(); } catch (err) { /* ignore */ }
+  }
+
   function observePickerVideo(video) {
     if (!('IntersectionObserver' in window)) {
-      if (video.dataset.src) video.src = video.dataset.src;
+      loadPickerVideo(video);
       return;
     }
     if (!pickerVideoObserver) {
       pickerVideoObserver = new IntersectionObserver((entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          const node = entry.target;
-          if (node.dataset.src) {
-            node.src = node.dataset.src;
-            delete node.dataset.src;
-          }
-          pickerVideoObserver.unobserve(node);
+          loadPickerVideo(entry.target);
+          pickerVideoObserver.unobserve(entry.target);
         }
       }, { root: pickerList, rootMargin: '240px' });
     }
     pickerVideoObserver.observe(video);
+  }
+
+  function addPlayBadge(thumb) {
+    if (thumb.querySelector('.picker-play')) return;
+    const play = document.createElement('span');
+    play.className = 'picker-play';
+    const dot = document.createElement('span');
+    dot.textContent = '▶';
+    play.appendChild(dot);
+    thumb.appendChild(play);
+  }
+
+  function pickerVideoThumb(thumb, src) {
+    if (!src) { thumb.textContent = '视频'; return; }
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'none';
+    video.dataset.src = src;
+    video.addEventListener('loadedmetadata', () => {
+      try { video.currentTime = Math.min(0.2, (video.duration || 1) * 0.1); } catch (err) { /* ignore */ }
+    }, { once: true });
+    video.addEventListener('error', () => {
+      video.remove();
+      if (!thumb.querySelector('img')) thumb.textContent = '视频';
+    }, { once: true });
+    observePickerVideo(video);
+    thumb.appendChild(video);
+    addPlayBadge(thumb);
   }
 
   function pickerThumb(file) {
@@ -205,20 +245,23 @@
     const src = file.pickerSrc || file.src || file.url || '';
     const isVideo = /^video\//i.test(String(file.type || '')) || /\.(mp4|m4v|webm|mov|ogv|mkv)(\?|#|$)/i.test(src);
     if (isVideo) {
-      const video = document.createElement('video');
-      video.muted = true;
-      video.playsInline = true;
-      video.preload = 'none';
-      video.dataset.src = src;
-      video.addEventListener('loadedmetadata', () => {
-        try { video.currentTime = Math.min(0.2, (video.duration || 1) * 0.1); } catch (err) { /* ignore */ }
-      }, { once: true });
-      video.addEventListener('error', () => {
-        video.remove();
-        thumb.textContent = '视频';
-      }, { once: true });
-      observePickerVideo(video);
-      thumb.appendChild(video);
+      const poster = String(file.poster || '').trim();
+      if (poster) {
+        // Telegram 视频消息本身带封面图，优先用封面，省掉解码视频元数据。
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = '';
+        img.src = poster;
+        img.addEventListener('error', () => {
+          img.remove();
+          pickerVideoThumb(thumb, src);
+        }, { once: true });
+        thumb.appendChild(img);
+        addPlayBadge(thumb);
+      } else {
+        pickerVideoThumb(thumb, src);
+      }
     } else {
       const img = document.createElement('img');
       img.loading = 'lazy';
@@ -791,19 +834,21 @@
     return false;
   });
 
+  function viewerRectOk(node) {
+    if (!node) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 50 && rect.height > 50;
+  }
+
   function visibleViewerHost() {
-    const nodes = [];
+    // 快路径：Telegram Web K 的查看器固定是 #MediaViewer。避免每次点击都
+    // 在巨大的消息 DOM 上做多轮 querySelector。
     const direct = document.getElementById('MediaViewer');
-    if (direct) nodes.push(direct);
-    const selectors = ['.media-viewer-whole', '.MediaViewer', '.media-viewer-container', '.media-viewer-movers', '.MediaViewerSlide--active', '.media-viewer-content', '.media-viewer'];
-    for (const selector of selectors) {
-      const node = document.querySelector(selector);
-      if (node) nodes.push(node);
-    }
-    for (const node of nodes) {
-      const rect = node.getBoundingClientRect();
-      if (rect.width > 50 && rect.height > 50) return node;
-    }
+    if (viewerRectOk(direct)) return direct;
+    const shell = document.querySelector('.media-viewer-whole, .media-viewer-container, .MediaViewer, .media-viewer');
+    if (viewerRectOk(shell)) return shell;
+    const slide = document.querySelector('.MediaViewerSlide--active, .media-viewer-movers, .media-viewer-content, .media-viewer');
+    if (viewerRectOk(slide)) return slide;
     return null;
   }
 

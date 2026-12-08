@@ -112,11 +112,11 @@
   function collectFrom(root, requireVisible, seen, kindHint) {
     const items = [];
     const videoParents = new Set();
-    const push = (src, kind, width, height) => {
+    const push = (src, kind, width, height, poster) => {
       if (!src || seen.has(src) || seen.size >= MAX_FILES) return;
       seen.add(src);
       const ext = mediaExt(src, kind);
-      items.push({ src, kind, ext, width: width || 0, height: height || 0, type: mediaType(kind, ext) });
+      items.push({ src, kind, ext, width: width || 0, height: height || 0, type: mediaType(kind, ext), poster: poster || '' });
     };
     for (const video of root.querySelectorAll('video')) {
       if (requireVisible && !isVisible(video)) continue;
@@ -124,7 +124,18 @@
       const source = video.querySelector('source');
       const src = video.currentSrc || video.src || (source ? source.src : '');
       if (src && video.parentElement) videoParents.add(video.parentElement);
-      push(src, 'video', video.videoWidth, video.videoHeight);
+      let poster = '';
+      try {
+        // 空 poster 属性会被浏览器解析成当前页面 URL，必须先用 attribute 判断。
+        const posterAttr = video.getAttribute('poster') || '';
+        poster = posterAttr ? (video.poster || posterAttr) : '';
+      } catch (err) { poster = ''; }
+      if (!poster) {
+        const holder = video.closest('.video-thumb, .VideoPlayer, .video-player, .ckin__player, .bubble, .message, .Message');
+        const cover = holder ? holder.querySelector('img') : null;
+        if (cover && !isNoise(cover)) poster = cover.currentSrc || cover.src || cover.getAttribute('src') || '';
+      }
+      push(src, 'video', video.videoWidth, video.videoHeight, poster);
     }
     for (const img of root.querySelectorAll('img')) {
       if (kindHint === 'video') continue;
