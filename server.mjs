@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.18.11';
+const VERSION = '0.18.12';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -2567,6 +2567,10 @@ function importJobPublic(job) {
     imported: job.imported,
     failed: job.failed,
     skipped: job.skipped || 0,
+    removeSource: job.removeSource === true,
+    removedOriginal: job.removedOriginal || 0,
+    removeFailed: job.removeFailed || 0,
+    removeSkipped: job.removeSkipped || 0,
     grouped: job.grouped || 0,
     failedNames: Array.isArray(job.failedNames) ? job.failedNames.slice(0, 20) : [],
     skippedNames: Array.isArray(job.skippedNames) ? job.skippedNames.slice(0, 20) : [],
@@ -3059,6 +3063,10 @@ async function startLocalImportJob(body) {
     imported: 0,
     failed: 0,
     skipped: 0,
+    removeSource: body.removeSource === true,
+    removedOriginal: 0,
+    removeFailed: 0,
+    removeSkipped: 0,
     grouped: 0,
     failedNames: [],
     skippedNames: [],
@@ -3179,6 +3187,31 @@ async function runLocalImportJob(job) {
     await saveState();
     rebuildLibrary();
     await saveCache();
+
+    if (job.removeSource) {
+      const removable = [];
+      for (const file of job.groups[0].files) {
+        if (!file.destPath) continue;
+        // Never recycle files that already live inside a managed media source.
+        if (mediaSourceForPath(file.srcPath)) {
+          job.removeSkipped += 1;
+          continue;
+        }
+        try {
+          const stat = await fsp.stat(file.srcPath);
+          if (stat.isFile()) removable.push(file);
+          else job.removeSkipped += 1;
+        } catch (err) {
+          job.removeSkipped += 1;
+        }
+      }
+      const failed = await recycleWindowsFiles([...new Set(removable.map((file) => file.srcPath))]);
+      for (const file of removable) {
+        if (failed.has(file.srcPath)) job.removeFailed += 1;
+        else job.removedOriginal += 1;
+      }
+    }
+
     job.library = currentLibrary;
     job.status = 'done';
     job.phase = 'done';

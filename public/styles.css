@@ -1344,6 +1344,8 @@ kbd {
 .local-pick-summary { color: var(--muted); font-size: 11px; }
 .local-source-field { margin-top: 13px; justify-content: space-between; }
 .local-source-field .select { max-width: 62%; }
+.local-remove-source { margin: 7px 0 2px; }
+.local-remove-hint { margin: 0 0 9px; }
 .local-notice {
   margin-top: 12px;
   padding: 9px 10px;

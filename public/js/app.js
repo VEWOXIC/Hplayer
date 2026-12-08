@@ -305,7 +305,7 @@ function cacheEls() {
     'importPreview', 'importProgress', 'importBarFill', 'importProgressText', 'importCancelBtn', 'importStartBtn',
     'importLinkPane', 'importLocalPane', 'sourcesLocalBtn', 'localPickBtn', 'localPickSummary', 'localSourceSelect',
     'localNotice', 'localGroups', 'localFilesToolbar', 'localSelectAll', 'localGroupBtn', 'localUngroupBtn',
-    'localFileList', 'localFootHint', 'localClearBtn', 'localStartBtn',
+    'localFileList', 'localFootHint', 'localClearBtn', 'localStartBtn', 'localRemoveSource',
     'settingsDialog',
     'settingImageDuration', 'settingHoverDelay', 'settingVolume', 'settingAutoplay',
     'randomType', 'randomDuration', 'randomRecency', 'randomAffinity', 'randomStrength', 'randomStrengthValue',
@@ -7582,6 +7582,7 @@ function openImportDialog(mode) {
   openSideDialog(els.importDialog);
   setImportMode(mode || state.localImportMode || 'link');
   if (els.importDedupe) els.importDedupe.checked = state.settings.dedupeOnImport !== false;
+  if (els.localRemoveSource) els.localRemoveSource.checked = false;
   renderImportSources();
   renderLocalImportFiles();
   if (state.localImportMode === 'link') els.importUrlInput.focus();
@@ -7655,6 +7656,7 @@ function syncLocalSelectionUi() {
   if (els.localClearBtn) els.localClearBtn.disabled = busy || !state.localImportFiles.length;
   if (els.localStartBtn) els.localStartBtn.disabled = busy || !state.localImportFiles.length;
   if (els.localPickBtn) els.localPickBtn.disabled = busy;
+  if (els.localRemoveSource) els.localRemoveSource.disabled = busy || !state.localImportFiles.length;
   if (els.localSourceSelect) {
     els.localSourceSelect.disabled = busy || !(state.sources || []).some((source) => source.enabled);
   }
@@ -7831,7 +7833,8 @@ async function startLocalImport() {
         sourceId,
         paths: state.localImportFiles.map((file) => file.path),
         groups,
-        dedupe: els.importDedupe ? els.importDedupe.checked : true
+        dedupe: els.importDedupe ? els.importDedupe.checked : true,
+        removeSource: els.localRemoveSource ? els.localRemoveSource.checked : false
       }
     });
     state.importJob = data.job;
@@ -7929,6 +7932,8 @@ function updateImportProgress(job) {
       const bits = ['入库完成：' + job.imported + ' 个文件'];
       if (job.skipped) bits.push('跳过 ' + job.skipped + ' 个重复');
       if (job.grouped) bits.push('形成 ' + job.grouped + ' 个分组');
+      if (job.removedOriginal) bits.push('已移除原文件 ' + job.removedOriginal + ' 个');
+      if (job.removeFailed) bits.push('原文件移除失败 ' + job.removeFailed + ' 个');
       if (job.failed) bits.push('失败 ' + job.failed + ' 个');
       text = bits.join(' · ');
     } else {
@@ -7978,6 +7983,8 @@ function applyImportOutcome(job, data) {
       const bits = ['入库完成：' + job.imported + ' 个文件'];
       if (job.skipped) bits.push('跳过 ' + job.skipped + ' 个重复');
       if (job.grouped) bits.push('形成 ' + job.grouped + ' 个分组');
+      if (job.removedOriginal) bits.push('已移除原文件 ' + job.removedOriginal + ' 个');
+      if (job.removeFailed) bits.push('原文件移除失败 ' + job.removeFailed + ' 个');
       if (job.failed) bits.push('失败 ' + job.failed + ' 个');
       toast(bits.join(' · '), { duration: 3800 });
     } else {

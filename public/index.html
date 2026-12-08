@@ -284,7 +284,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v0.18.11</span>
+        <span id="versionLabel" class="version">v0.18.12</span>
       </div>
     </footer>
   </div>
@@ -406,6 +406,8 @@
           <span id="localPickSummary" class="local-pick-summary">还没有选择文件</span>
         </div>
         <label class="import-field local-source-field"><span>目标媒体源</span><select id="localSourceSelect" class="select"></select></label>
+        <label class="check-line local-remove-source"><input id="localRemoveSource" type="checkbox"><span>入库后移除原文件（移到回收站）</span></label>
+        <p class="hint local-remove-hint">只处理本次成功入库、且不在媒体源目录内的原文件；可从回收站恢复。</p>
         <div id="localNotice" class="local-notice" hidden></div>
         <div id="localGroups" class="local-groups" hidden></div>
         <div id="localFilesToolbar" class="local-files-toolbar" hidden>

@@ -132,8 +132,12 @@
       } catch (err) { poster = ''; }
       if (!poster) {
         const holder = video.closest('.video-thumb, .VideoPlayer, .video-player, .ckin__player, .bubble, .message, .Message');
+        // A bubble/album can contain several videos but only one shared cover.
+        // Reusing that cover makes every file look identical; use the video's
+        // own first frame instead when the holder is a multi-video album.
+        const holderVideos = holder ? holder.querySelectorAll('video').length : 0;
         const cover = holder ? holder.querySelector('img') : null;
-        if (cover && !isNoise(cover)) poster = cover.currentSrc || cover.src || cover.getAttribute('src') || '';
+        if (holderVideos <= 1 && cover && !isNoise(cover)) poster = cover.currentSrc || cover.src || cover.getAttribute('src') || '';
       }
       push(src, 'video', video.videoWidth, video.videoHeight, poster);
     }
@@ -181,7 +185,28 @@
     return 'telegram-' + slug(chat) + '-' + (mid || 'viewer') + '-' + (index + 1) + ext;
   }
 
+  function dropDuplicatePosters(groups) {
+    const uses = new Map();
+    for (const group of groups) {
+      for (const file of group.files || []) {
+        if (!file.poster) continue;
+        uses.set(file.poster, (uses.get(file.poster) || 0) + 1);
+      }
+    }
+    for (const group of groups) {
+      for (const file of group.files || []) {
+        if (file.poster && (uses.get(file.poster) || 0) > 1) file.poster = '';
+      }
+    }
+  }
+
   function collectCandidates() {
+    const result = collectCandidatesRaw();
+    dropDuplicatePosters(result.groups || []);
+    return result;
+  }
+
+  function collectCandidatesRaw() {
     const chat = chatTitle();
     const seen = new Set();
     const groups = [];
