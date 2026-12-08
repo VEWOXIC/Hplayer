@@ -58,6 +58,187 @@ async function getSources(base) {
   return Array.isArray(data.sources) ? data.sources : [];
 }
 
+const CAPTURE_KEY = 'telegramDownloadCapture';
+const CAPTURE_QUEUE_KEY = 'telegramDownloadQueue';
+const CAPTURE_TTL_MS = 20 * 60 * 1000;
+let captureFlushTimer = 0;
+let captureFlushing = false;
+
+function downloadPathOf(item) {
+  return String((item && item.filename) || '').trim();
+}
+
+function isMediaDownload(item) {
+  return /\.(jpe?g|png|gif|webp|avif|bmp|mp4|m4v|webm|mov|ogv|mkv|avi|wmv|flv|ts|m2ts)$/i.test(downloadPathOf(item));
+}
+
+function isTelegramDownload(item) {
+  const url = String((item && (item.finalUrl || item.url)) || '');
+  const referrer = String((item && item.referrer) || '');
+  if (/^blob:https:\/\/web\.telegram\.org\//i.test(url)) return true;
+  if (/web\.telegram\.org|(^|\.)t\.me\//i.test(referrer)) return true;
+  if (/telesco\.pe|telegram-cdn|cdn-telegram/i.test(url)) return true;
+  return false;
+}
+
+async function readCapture() {
+  const data = await chrome.storage.local.get([CAPTURE_KEY]);
+  const capture = data[CAPTURE_KEY];
+  if (!capture) return null;
+  if (Date.now() > Number(capture.expiresAt || 0)) {
+    await chrome.storage.local.remove([CAPTURE_KEY, CAPTURE_QUEUE_KEY]);
+    return null;
+  }
+  return capture;
+}
+
+async function readCaptureQueue() {
+  const data = await chrome.storage.local.get([CAPTURE_QUEUE_KEY]);
+  return Array.isArray(data[CAPTURE_QUEUE_KEY]) ? data[CAPTURE_QUEUE_KEY] : [];
+}
+
+async function writeCaptureQueue(queue) {
+  await chrome.storage.local.set({ [CAPTURE_QUEUE_KEY]: Array.isArray(queue) ? queue : [] });
+}
+
+async function notifyCapture(capture, text, error = false) {
+  if (!capture || !capture.tabId) return;
+  try {
+    await chrome.tabs.sendMessage(capture.tabId, {
+      type: 'hplayer-capture-status',
+      text: String(text || ''),
+      error: Boolean(error)
+    });
+  } catch (err) { /* tab closed or page reloaded */ }
+}
+
+async function startDownloadCapture(message, tabId) {
+  const now = Date.now();
+  await chrome.storage.local.set({
+    [CAPTURE_KEY]: {
+      sourceId: String(message.sourceId || ''),
+      tabId: Number(tabId) || 0,
+      startedAt: now,
+      expiresAt: now + CAPTURE_TTL_MS
+    },
+    [CAPTURE_QUEUE_KEY]: []
+  });
+  if (tabId) {
+    await chrome.tabs.sendMessage(tabId, {
+      type: 'hplayer-capture-status',
+      text: '监听已开启：在 Telegram 里点击视频的下载按钮，完成后会自动入库。'
+    }).catch(() => {});
+  }
+  return { ok: true, expiresAt: now + CAPTURE_TTL_MS };
+}
+
+async function enqueueCapturedDownload(item) {
+  const capture = await readCapture();
+  if (!capture) return;
+  const path = downloadPathOf(item);
+  if (!path || !isMediaDownload(item) || !isTelegramDownload(item)) return;
+  const startedAt = Date.parse(String(item.startTime || ''));
+  if (Number.isFinite(startedAt) && startedAt < Number(capture.startedAt || 0) - 5000) return;
+  const queue = await readCaptureQueue();
+  if (queue.some((entry) => String(entry.path).toLowerCase() === path.toLowerCase())) return;
+  const name = path.split(/[\\/]/).pop() || '媒体';
+  queue.push({ path, name, size: Number(item.fileSize) || Number(item.totalBytes) || 0 });
+  await writeCaptureQueue(queue);
+  await notifyCapture(capture, '检测到下载，正在入库：' + name);
+  scheduleCaptureFlush(1200);
+}
+
+function scheduleCaptureFlush(delay) {
+  if (captureFlushTimer) clearTimeout(captureFlushTimer);
+  captureFlushTimer = setTimeout(() => {
+    captureFlushTimer = 0;
+    drainCaptureQueue();
+  }, Math.max(500, Number(delay) || 1200));
+}
+
+async function waitImportFinished(base, jobId, timeoutMs) {
+  const deadline = Date.now() + (Number(timeoutMs) || 10 * 60 * 1000);
+  for (;;) {
+    const data = await fetchJson(base + '/api/import/status', {}, 15000);
+    const job = data && data.job;
+    if (!job || job.status !== 'running') return job;
+    if (Date.now() > deadline) throw new Error('入库超时，请稍后在任务中心查看');
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
+async function drainCaptureQueue() {
+  if (captureFlushing) return;
+  captureFlushing = true;
+  try {
+    for (;;) {
+      const capture = await readCapture();
+      if (!capture) {
+        await writeCaptureQueue([]);
+        break;
+      }
+      let queue = await readCaptureQueue();
+      if (!queue.length) break;
+      const batch = queue.slice(0, 40);
+      const server = await findServer();
+      const { source } = await pickSource(capture.sourceId, server);
+      const picked = await fetchJson(server.base + '/api/local-import/pick', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: batch.map((entry) => entry.path) })
+      }, 60000);
+      const files = Array.isArray(picked && picked.files) ? picked.files : [];
+      const paths = files.map((file) => String(file.path || '')).filter(Boolean);
+      if (!paths.length) throw new Error('下载文件不存在或不是媒体文件');
+      const payload = {
+        sourceId: source.id,
+        paths,
+        removeSource: false,
+        dedupe: true
+      };
+      if (paths.length >= 2) {
+        payload.groups = [{
+          label: 'Telegram 下载 ' + new Date().toLocaleString('zh-CN'),
+          paths
+        }];
+      }
+      const started = await fetchJson(server.base + '/api/local-import/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }, 60000);
+      const jobId = started && started.job ? started.job.id : '';
+      const job = jobId ? await waitImportFinished(server.base, jobId, 10 * 60 * 1000) : started.job;
+      const finishedPaths = new Set(paths.map((value) => value.toLowerCase()));
+      queue = (await readCaptureQueue()).filter((entry) => !finishedPaths.has(String(entry.path).toLowerCase()));
+      await writeCaptureQueue(queue);
+      const imported = job && Number(job.imported);
+      const skipped = job && Number(job.skipped);
+      let text = '已入库 ' + (Number.isFinite(imported) ? imported : paths.length) + ' 个下载文件';
+      if (skipped) text += ' · 跳过重复 ' + skipped;
+      await notifyCapture(capture, text);
+      await chrome.storage.local.set({
+        [CAPTURE_KEY]: Object.assign({}, capture, { expiresAt: Date.now() + CAPTURE_TTL_MS })
+      });
+    }
+  } catch (err) {
+    const capture = await readCapture();
+    await notifyCapture(capture, '下载入库失败：' + (err.message || err), true);
+  } finally {
+    captureFlushing = false;
+    if ((await readCaptureQueue()).length) scheduleCaptureFlush(5000);
+  }
+}
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!delta || !delta.state || delta.state.current !== 'complete') return;
+  chrome.downloads.search({ id: delta.id }).then((items) => {
+    const item = items && items[0];
+    if (item) enqueueCapturedDownload(item).catch(() => {});
+  }).catch(() => {});
+});
+
+
 function gofileTokenFromStorage(raw) {
   if (!raw) return '';
   try {
@@ -359,6 +540,19 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
+  if (message.type === 'telegram-capture-start') {
+    const tabId = message.tabId || (sender.tab ? sender.tab.id : 0);
+    startDownloadCapture(message, tabId)
+      .then((result) => sendResponse(result))
+      .catch((err) => sendResponse({ ok: false, error: err.message || '无法启动下载监听' }));
+    return true;
+  }
+  if (message.type === 'telegram-capture-status') {
+    readCapture()
+      .then((capture) => sendResponse({ ok: true, active: Boolean(capture), expiresAt: capture ? capture.expiresAt : 0 }))
+      .catch(() => sendResponse({ ok: true, active: false }));
+    return true;
+  }
   if (message.type === 'ping') {
     findServer(true)
       .then(async (server) => {

@@ -72,7 +72,7 @@
     '.picker-badge { color: #9fb1ff; font-size: 11px; white-space: nowrap; }',
     '.picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid rgba(255,255,255,.08); }',
     '.picker-hint { color: #8794ad; font-size: 11px; line-height: 1.45; }',
-    '.picker-actions { display: flex; gap: 8px; flex: none; }',
+    '.picker-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; }',
     '.picker-btn { border: 1px solid rgba(255,255,255,.14); border-radius: 9px; padding: 8px 13px; background: rgba(255,255,255,.06); color: #dfe5f2; font-size: 12px; font-weight: 600; cursor: pointer; }',
     '.picker-btn:hover { background: rgba(255,255,255,.12); }',
     '.picker-btn.primary { border-color: transparent; background: linear-gradient(135deg, #6f86ff, #8f6bff); color: #fff; }',
@@ -86,7 +86,7 @@
     '      <div class="picker-source"></div>',
     '      <div class="picker-tools"><label class="picker-check"><input class="picker-all" type="checkbox"><span>全选</span></label><button class="picker-none picker-link" type="button">全不选</button><span class="picker-count"></span></div>',
     '      <div class="picker-list"></div>',
-    '      <div class="picker-foot"><span class="picker-hint">最多 40 项。确认后写入 HolyPlayer 目标媒体源。</span><div class="picker-actions"><button class="picker-cancel picker-btn" type="button">取消</button><button class="picker-go picker-btn primary" type="button" disabled>导入选中</button></div></div>',
+    '      <div class="picker-foot"><span class="picker-hint">最多 40 项。读取失败时，可以改用 Telegram 自带的下载。</span><div class="picker-actions"><button class="picker-download picker-btn" type="button" title="关闭选择器并在 Telegram 里点击下载，完成后自动入库">用 Telegram 下载</button><button class="picker-cancel picker-btn" type="button">取消</button><button class="picker-go picker-btn primary" type="button" disabled>导入选中</button></div></div>',
     '    </div>',
     '  </div>',
     '  <div class="panel"></div>',
@@ -105,6 +105,7 @@
   const pickerCount = shadow.querySelector('.picker-count');
   const pickerGo = shadow.querySelector('.picker-go');
   const pickerCancel = shadow.querySelector('.picker-cancel');
+  const pickerDownload = shadow.querySelector('.picker-download');
   const pickerCloseBtn = shadow.querySelector('.picker-x');
   const pickerHint = shadow.querySelector('.picker-hint');
   const pickerState = { groups: [], selected: new Set(), resolve: null };
@@ -406,6 +407,7 @@
     if (!groups.length) return;
     closePicker(groups);
   });
+  pickerDownload.addEventListener('click', () => closePicker({ capture: true }));
   pickerCancel.addEventListener('click', () => closePicker(null));
   pickerCloseBtn.addEventListener('click', () => closePicker(null));
   picker.addEventListener('click', (event) => {
@@ -673,6 +675,18 @@
     return streamAndUpload(port, uploadId, local, total, done, errors);
   }
 
+  async function startDownloadCapture(sourceId) {
+    const response = await chrome.runtime.sendMessage({
+      type: 'telegram-capture-start',
+      sourceId: sourceId || ''
+    });
+    if (!response || !response.ok) {
+      throw new Error((response && response.error) || '无法启动下载监听');
+    }
+    show('已开始监听 Telegram 下载。\n在 Telegram 里点击视频的下载按钮，完成后会自动入库。\n监听 20 分钟；读取成功时也可以直接「导入选中」。');
+    setTimeout(hide, 12000);
+  }
+
   async function openTmePicker(sourceId, stack = true) {
     if (activeUpload) {
       show('正在读取媒体，请稍候…');
@@ -695,6 +709,10 @@
       });
       if (!picked) {
         hide();
+        return;
+      }
+      if (picked.capture) {
+        await startDownloadCapture(sourceId);
         return;
       }
       const count = picked.reduce((sum, group) => sum + group.files.length, 0);
@@ -743,6 +761,10 @@
       });
       if (!picked) {
         hide();
+        return;
+      }
+      if (picked.capture) {
+        await startDownloadCapture(sourceId);
         return;
       }
       const pickedTotal = picked.reduce((sum, group) => sum + group.files.length, 0);
@@ -821,6 +843,12 @@
   });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message && message.type === 'hplayer-capture-status') {
+      show(message.text || '', Boolean(message.error));
+      if (!message.error) setTimeout(hide, 7000);
+      sendResponse({ ok: true });
+      return false;
+    }
     if (!message || (message.type !== 'hplayer-collect-current' && message.type !== 'hplayer-open-telegram-picker')) return;
     if (activeUpload) {
       sendResponse({ ok: true, started: false, error: '正在读取媒体，请稍候' });
