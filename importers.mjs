@@ -515,6 +515,21 @@ function telegramPostText(chunk) {
     .replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
+function telegramPreviewError(html) {
+  const match = String(html || '').match(/<div[^>]+class="[^"]*tgme_widget_message_error[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+  if (!match) return '';
+  return decodeEntities(match[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+function telegramPreviewReason(text) {
+  const value = String(text || '').trim();
+  if (!value) return '';
+  if (/pornographic|adult|18\+|sensitive content/i.test(value)) return 'Telegram 已把该频道标记为成人内容，公开预览被禁用';
+  if (/private|not accessible|login|sign in|join/i.test(value)) return '这个频道需要登录或加入后才能预览';
+  if (/not found|deleted|doesn't exist|does not exist/i.test(value)) return '帖子不存在或已删除';
+  return value;
+}
+
 export function parseTelegramPage(html, pageUrl = '') {
   const text = String(html || '');
   const marks = [];
@@ -639,12 +654,14 @@ async function resolveTelegram(pageUrl) {
   }
   let parsed = null;
   let posts = [];
+  let previewError = '';
   if (info.kind === 'post') {
     // A single message link is much more reliable through Telegram's embed
     // page than through the channel preview, which may not include older posts.
     const embedUrl = 'https://t.me/' + info.channel + '/' + info.postId + '?embed=1&mode=tme';
     try {
       const embedHtml = await fetchTelegramPage(embedUrl);
+      previewError = telegramPreviewError(embedHtml);
       const embedParsed = parseTelegramPage(embedHtml, pageUrl);
       const embedPosts = embedParsed.posts.filter((post) => post.postId === info.postId);
       if (embedPosts.length) { parsed = embedParsed; posts = embedPosts; }
@@ -652,16 +669,25 @@ async function resolveTelegram(pageUrl) {
   }
   if (!parsed) {
     const html = await fetchTelegramPage(info.url);
+    previewError = previewError || telegramPreviewError(html);
     parsed = parseTelegramPage(html, pageUrl);
     posts = info.kind === 'post'
       ? parsed.posts.filter((post) => post.postId === info.postId)
       : parsed.posts;
   }
   if (info.kind === 'post' && !posts.length) {
+    const reason = telegramPreviewReason(previewError);
+    if (reason) {
+      throw new Error(reason + '。请打开 web.telegram.org 对应消息，用浏览器插件「选择当前媒体」导入。');
+    }
     throw new Error('没有在这个 Telegram 帖子里找到可下载的图片或视频（可能是纯文字、已删除、受保护，或需要登录）');
   }
   const groups = telegramGroupsFromPosts({ ...info, channel: info.channel || parsed.channel }, { ...parsed, posts }, pageUrl);
   if (!groups.length) {
+    const reason = telegramPreviewReason(previewError);
+    if (reason) {
+      throw new Error(reason + '。请用已登录的 web.telegram.org + 浏览器插件「选择当前媒体」导入。');
+    }
     throw new Error('这个 Telegram 频道页最近没有可下载的图片或视频' + (info.kind === 'preview' ? '。可以打开具体帖子再试，或用浏览器插件导入已登录的 Telegram Web。' : ''));
   }
   return groups;
