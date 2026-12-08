@@ -484,6 +484,49 @@ async function fetchTelegramMedia(message) {
   }
 }
 
+async function resolveTelegramDoc(tabId, docId) {
+  const id = String(docId || '').trim();
+  if (!tabId || !id) throw new Error('缺少 Telegram 文档信息');
+  let frames;
+  try {
+    frames = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: async (targetDocId) => {
+        try {
+          const scope = window.rootScope;
+          const docs = scope && scope.managers && scope.managers.appDocsManager;
+          if (!docs) return { error: 'Telegram 文档管理器尚未就绪，请刷新页面后重试' };
+          let doc = null;
+          try { doc = docs.getDocById(targetDocId); } catch (err) { doc = null; }
+          if (!doc && typeof docs.getDoc === 'function') doc = docs.getDoc(targetDocId);
+          if (!doc) return { error: 'Telegram 还没有缓存这个视频，请先点开它再试' };
+          const downloader = window.appDownloadManager;
+          if (!downloader || typeof downloader.downloadMediaURL !== 'function') {
+            return { error: 'Telegram 下载器尚未就绪，请刷新页面后重试' };
+          }
+          const url = await downloader.downloadMediaURL({ media: doc });
+          if (!url) return { error: 'Telegram 没有返回媒体地址' };
+          return {
+            url: String(url),
+            name: String(doc.file_name || doc.fileName || ''),
+            mime: String(doc.mime_type || doc.mimeType || ''),
+            size: Number(doc.size) || 0
+          };
+        } catch (err) {
+          return { error: (err && err.message) || 'Telegram 下载失败' };
+        }
+      },
+      args: [id]
+    });
+  } catch (err) {
+    throw new Error((err && err.message) || '无法调用 Telegram 页面脚本');
+  }
+  const result = frames && frames[0] && frames[0].result;
+  if (!result || result.error) throw new Error((result && result.error) || 'Telegram 没有返回媒体');
+  return { ok: true, ...result };
+}
+
 async function finishTelegramUpload(message) {
   const uploadId = String(message.uploadId || '');
   if (!uploadId) throw new Error('上传任务缺少 id');
@@ -522,9 +565,11 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
     let task;
+    const tabId = port.sender && port.sender.tab ? port.sender.tab.id : 0;
     if (message.cmd === 'begin') task = beginTelegramUpload(message);
     else if (message.cmd === 'chunk') task = sendTelegramChunk(message);
     else if (message.cmd === 'fetch') task = fetchTelegramMedia(message);
+    else if (message.cmd === 'resolve-doc') task = resolveTelegramDoc(tabId, message.docId);
     else if (message.cmd === 'finish') task = finishTelegramUpload(message);
     else if (message.cmd === 'abort') task = abortTelegramUpload(message);
     else {

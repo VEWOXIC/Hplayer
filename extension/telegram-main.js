@@ -101,9 +101,16 @@
     return node ? node.getAttribute('data-mid') || '' : '';
   }
 
+  function videoDocId(el) {
+    const holder = el && el.closest ? el.closest('[data-doc-id]') : null;
+    return holder ? holder.getAttribute('data-doc-id') || '' : '';
+  }
+
   function isVideoPoster(img, videoParents) {
     const parent = img.parentElement;
     if (parent && videoParents.has(parent)) return true;
+    const docHost = img.closest('[data-doc-id]');
+    if (docHost && docHost.querySelector('video, .video-thumb')) return true;
     const holder = img.closest('.VideoPlayer, .video-player, .ckin__player');
     const video = holder ? holder.querySelector('video') : null;
     return Boolean(video && (video.currentSrc || video.src));
@@ -112,15 +119,46 @@
   function collectFrom(root, requireVisible, seen, kindHint) {
     const items = [];
     const videoParents = new Set();
-    const push = (src, kind, width, height, poster) => {
-      if (!src || seen.has(src) || seen.size >= MAX_FILES) return;
-      seen.add(src);
-      const ext = mediaExt(src, kind);
-      items.push({ src, kind, ext, width: width || 0, height: height || 0, type: mediaType(kind, ext), poster: poster || '' });
+    const docIds = new Set();
+    const push = (src, kind, width, height, poster, docId) => {
+      const key = docId ? 'doc:' + docId : src;
+      if (!key || seen.has(key) || seen.size >= MAX_FILES) return;
+      seen.add(key);
+      const ext = docId ? (kind === 'video' ? '.mp4' : '.jpg') : mediaExt(src, kind);
+      items.push({
+        src: src || '',
+        kind,
+        ext,
+        docId: docId || '',
+        width: width || 0,
+        height: height || 0,
+        type: mediaType(kind, ext),
+        poster: poster || ''
+      });
     };
+    // Web K renders a video message as a still cover (<img> inside
+    // [data-doc-id]) until the video is played. The cover is not the media;
+    // keep the document id and let Telegram's own download manager fetch the
+    // real file instead of importing a thumbnail as an image.
+    for (const holder of root.querySelectorAll('[data-doc-id]')) {
+      if (kindHint === 'image') break;
+      const docId = holder.getAttribute('data-doc-id');
+      if (!docId || docIds.has(docId)) continue;
+      if (requireVisible && !isVisible(holder)) continue;
+      const video = holder.querySelector('video');
+      const thumb = holder.querySelector('.video-thumb');
+      if (!video && !thumb) continue;
+      const cover = holder.querySelector('.video-thumb img, img');
+      const poster = cover && !isNoise(cover) ? (cover.currentSrc || cover.src || cover.getAttribute('src') || '') : '';
+      push('', 'video', video ? video.videoWidth : 0, video ? video.videoHeight : 0, poster, docId);
+      docIds.add(docId);
+      if (video && video.parentElement) videoParents.add(video.parentElement);
+    }
     for (const video of root.querySelectorAll('video')) {
       if (requireVisible && !isVisible(video)) continue;
       if (kindHint === 'image') continue;
+      const docId = videoDocId(video);
+      if (docId && docIds.has(docId)) continue;
       const source = video.querySelector('source');
       const src = video.currentSrc || video.src || (source ? source.src : '');
       if (src && video.parentElement) videoParents.add(video.parentElement);
@@ -139,12 +177,14 @@
         const cover = holder ? holder.querySelector('img') : null;
         if (holderVideos <= 1 && cover && !isNoise(cover)) poster = cover.currentSrc || cover.src || cover.getAttribute('src') || '';
       }
-      push(src, 'video', video.videoWidth, video.videoHeight, poster);
+      push(src, 'video', video.videoWidth, video.videoHeight, poster, docId);
     }
     for (const img of root.querySelectorAll('img')) {
       if (kindHint === 'video') continue;
       if (requireVisible && !isVisible(img)) continue;
       if (isNoise(img)) continue;
+      const docId = videoDocId(img);
+      if (docId && (docIds.has(docId) || img.closest('[data-doc-id]').querySelector('video, .video-thumb'))) continue;
       if (isVideoPoster(img, videoParents)) continue;
       if (img.naturalWidth && img.naturalWidth < 120) continue;
       const src = img.currentSrc || img.src;

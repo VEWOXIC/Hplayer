@@ -130,7 +130,9 @@
       const files = [];
       for (const file of Array.isArray(group && group.files) ? group.files : []) {
         const src = String((file && (file.src || file.url)) || '').trim();
-        if (!src) continue;
+        // Telegram Web K video messages arrive as document ids without a URL;
+        // background.js asks Telegram's own downloader for the blob later.
+        if (!src && !(file && file.docId)) continue;
         files.push(Object.assign({}, file, { pickerSrc: src }));
       }
       if (!files.length) continue;
@@ -647,7 +649,24 @@
     }
   }
 
+  async function prepareTelegramDocs(port, files, total) {
+    let index = 0;
+    for (const file of files) {
+      if (!file.docId) continue;
+      index += 1;
+      show('正在让 Telegram 准备视频 ' + index + '/' + total + '…');
+      const reply = await port.request({ cmd: 'resolve-doc', docId: file.docId }, 600000);
+      if (!reply || !reply.ok || !reply.url) {
+        throw new Error((reply && reply.error) || 'Telegram 没有返回视频地址');
+      }
+      file.src = reply.url;
+      if (reply.mime) file.mime = reply.mime;
+      if (reply.name) file.resolvedName = reply.name;
+    }
+  }
+
   async function uploadTelegramFiles(port, uploadId, files, total) {
+    await prepareTelegramDocs(port, files, total);
     const remote = [];
     const local = [];
     for (const file of files) {
@@ -783,7 +802,7 @@
         const files = [];
         picked.forEach((group, gi) => {
           group.files.forEach((file, fi) => {
-            files.push({ gi, fi, src: file.src, name: file.name });
+            files.push({ gi, fi, src: file.src, name: file.name, docId: file.docId || '', kind: file.kind || '' });
           });
         });
         const state = await uploadTelegramFiles(port, uploadId, files, pickedTotal);
