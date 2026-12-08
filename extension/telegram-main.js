@@ -270,8 +270,14 @@
         try {
           res = await fetch(item.src, { credentials: 'include', cache: 'force-cache' });
         } catch (err) {
-          send('file-error', { requestId, gi, fi, error: '无法读取媒体：' + (err.message || err) });
-          continue;
+          // Telegram sometimes swaps blob URLs while the viewer is still animating.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          try {
+            res = await fetch(item.src, { credentials: 'include', cache: 'force-cache' });
+          } catch (retryErr) {
+            send('file-error', { requestId, gi, fi, error: '无法读取媒体：' + (retryErr.message || retryErr) });
+            continue;
+          }
         }
         if (!res.ok) {
           send('file-error', { requestId, gi, fi, error: '读取媒体失败：HTTP ' + res.status });

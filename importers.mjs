@@ -283,7 +283,17 @@ async function resolveGofile(pageUrl, dataDir, providedToken) {
     catch (err) { throw new Error('Gofile 校验失败：' + err.message); }
     const root = await gofileContents(dataDir, code, token, wt);
     const files = [];
-    await collectGofileFiles(dataDir, root, token, wt, files);
+    if (root.type === 'file' && root.link) {
+      files.push({
+        url: root.link,
+        name: safeFilename(root.name || code, 'gofile-file'),
+        size: Number(root.size) || 0,
+        type: root.mimetype || root.mimeType || '',
+        headers: { cookie: 'accountToken=' + token, 'user-agent': UA, referer: 'https://gofile.io/' }
+      });
+    } else {
+      await collectGofileFiles(dataDir, root, token, wt, files);
+    }
     if (!files.length) throw new Error('这个 Gofile 目录里没有可下载的文件');
     const title = 'Gofile ' + (root.name && root.name !== code ? safeFilename(root.name) : code);
     return { title, kind: 'gofile', pageUrl, files };

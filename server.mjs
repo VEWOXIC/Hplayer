@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '0.18.9';
+const VERSION = '0.18.10';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -1502,6 +1502,59 @@ async function scanAllSources(options = {}) {
   return scanPromise;
 }
 
+async function scanImportedDirs(sourceId, dirs) {
+  if (scanPromise) await scanPromise.catch(() => {});
+  const source = sourceById(sourceId);
+  if (!source) return rebuildLibrary();
+  const roots = [];
+  for (const value of Array.isArray(dirs) ? dirs : []) {
+    const root = path.resolve(String(value || ''));
+    if (!root || !isInsideRoot(root, source.path)) continue;
+    if (roots.some((existing) => root === existing || isInsideRoot(root, existing))) continue;
+    for (let i = roots.length - 1; i >= 0; i -= 1) {
+      if (isInsideRoot(roots[i], root)) roots.splice(i, 1);
+    }
+    roots.push(root);
+  }
+  if (!roots.length) roots.push(path.join(source.path, IMPORT_ROOT_NAME));
+  const previous = sourceLibraries.get(sourceId);
+  const previousItems = previous ? previous.items : [];
+  const previousMap = new Map(previousItems.map((item) => [item.path, item]));
+  let touchedMedia = 0;
+  const fresh = [];
+  for (const root of roots) {
+    const items = await walkMedia(root, previousMap, () => {});
+    for (const item of items) {
+      const old = previousMap.get(item.path);
+      if (!old || old.size !== item.size || Math.abs((old.mtimeMs || 0) - (item.mtimeMs || 0)) > 1) touchedMedia += 1;
+      fresh.push({
+        ...item,
+        rel: path.relative(source.path, item.path),
+        sourceId,
+        stackId: null
+      });
+    }
+  }
+  const kept = previousItems.filter((item) => !roots.some((root) => isInsideRoot(item.path, root)));
+  const items = kept.concat(fresh).sort((a, b) => a.path.localeCompare(b.path));
+  sourceLibraries.set(sourceId, { id: sourceId, path: source.path, scannedAt: nowMs(), items });
+  source.lastScanAt = nowMs();
+  source.itemCount = items.length;
+  const lib = rebuildLibrary();
+  await saveState();
+  await saveCache();
+  broadcast({ type: 'source-done', sourceId, root: source.path, count: items.length });
+  broadcast({
+    type: 'scan-done',
+    count: lib ? lib.items.length : 0,
+    durationMs: 0,
+    stats: lib ? lib.stats : null,
+    hadError: false
+  });
+  if (touchedMedia > 0) scheduleAiQueueCheck(15000);
+  return lib;
+}
+
 function scheduleSourceRescan(sourceId) {
   clearTimeout(watcherTimers.get(sourceId));
   const timer = setTimeout(() => {
@@ -2889,7 +2942,8 @@ async function finishUploadJob(job) {
   job.phase = 'scanning';
   job.current = '';
   broadcast({ type: 'import-progress', job: importJobPublic(job) });
-  await scanAllSources({ sourceIds: [job.sourceId], force: true });
+  const scanDirs = [...new Set(importedGroups.flatMap((group) => group.destinations.map((dest) => path.dirname(dest))))];
+  if (scanDirs.length) await scanImportedDirs(job.sourceId, scanDirs);
   await applyImportStacking(job, importedGroups);
   job.library = currentLibrary;
   job.status = 'done';
@@ -3091,7 +3145,7 @@ async function runLocalImportJob(job) {
     job.phase = 'scanning';
     job.current = '';
     broadcast({ type: 'import-progress', job: importJobPublic(job) });
-    await scanAllSources({ sourceIds: [job.sourceId], force: true });
+    if (job.imported) await scanImportedDirs(job.sourceId, [job.destDir]);
 
     const importedIds = [];
     for (const file of job.groups[0].files) {
@@ -3208,7 +3262,8 @@ async function runImportJob(job, groups) {
   job.phase = 'scanning';
   job.current = '';
   broadcast({ type: 'import-progress', job: importJobPublic(job) });
-  await scanAllSources({ sourceIds: [job.sourceId], force: true });
+  const scanDirs = [...new Set(importedGroups.flatMap((group) => group.destinations.map((dest) => path.dirname(dest))))];
+  if (scanDirs.length) await scanImportedDirs(job.sourceId, scanDirs);
   await applyImportStacking(job, importedGroups);
   job.library = currentLibrary;
   job.status = 'done';

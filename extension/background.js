@@ -235,6 +235,18 @@ async function beginTelegramUpload(message) {
   };
 }
 
+async function uploadMediaBytes(uploadId, gi, fi, offset, bytes) {
+  const server = await findServer();
+  const url = server.base + '/api/import/upload/chunk?uploadId=' + encodeURIComponent(uploadId) +
+    '&gi=' + gi + '&fi=' + fi + '&offset=' + offset;
+  const data = await fetchJson(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: bytes
+  }, 180000);
+  return { received: data.received, size: data.size };
+}
+
 async function sendTelegramChunk(message) {
   const uploadId = String(message.uploadId || '');
   if (!uploadId) throw new Error('上传任务缺少 id');
@@ -247,15 +259,48 @@ async function sendTelegramChunk(message) {
   const binary = atob(String(message.data || ''));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  const server = await findServer();
-  const url = server.base + '/api/import/upload/chunk?uploadId=' + encodeURIComponent(uploadId) +
-    '&gi=' + gi + '&fi=' + fi + '&offset=' + offset;
-  const data = await fetchJson(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream' },
-    body: bytes
-  }, 180000);
+  const data = await uploadMediaBytes(uploadId, gi, fi, offset, bytes);
   return { ok: true, received: data.received, size: data.size };
+}
+
+async function fetchTelegramMedia(message) {
+  const uploadId = String(message.uploadId || '');
+  if (!uploadId) throw new Error('上传任务缺少 id');
+  const gi = Number(message.gi);
+  const fi = Number(message.fi);
+  const url = String(message.url || '').trim();
+  if (!Number.isInteger(gi) || !Number.isInteger(fi)) throw new Error('媒体位置不合法');
+  if (!/^https?:\/\//i.test(url)) throw new Error('媒体地址不是 http(s)');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10 * 60 * 1000);
+  try {
+    const response = await fetch(url, {
+      credentials: 'include',
+      cache: 'force-cache',
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error('读取媒体失败：HTTP ' + response.status);
+    const type = String(response.headers.get('content-type') || '');
+    if (/^text\/html/i.test(type)) throw new Error('媒体地址返回了网页，可能登录已过期');
+    const reader = response.body.getReader();
+    let offset = 0;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      const value = step.value;
+      for (let p = 0; p < value.length; p += 256 * 1024) {
+        const slice = value.subarray(p, Math.min(p + 256 * 1024, value.length));
+        await uploadMediaBytes(uploadId, gi, fi, offset, slice);
+        offset += slice.length;
+      }
+    }
+    return { ok: true, size: offset, type };
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('读取媒体超时');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function finishTelegramUpload(message) {
@@ -298,6 +343,7 @@ chrome.runtime.onConnect.addListener((port) => {
     let task;
     if (message.cmd === 'begin') task = beginTelegramUpload(message);
     else if (message.cmd === 'chunk') task = sendTelegramChunk(message);
+    else if (message.cmd === 'fetch') task = fetchTelegramMedia(message);
     else if (message.cmd === 'finish') task = finishTelegramUpload(message);
     else if (message.cmd === 'abort') task = abortTelegramUpload(message);
     else {

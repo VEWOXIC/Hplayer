@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HolyPlayer 媒体归拢",
-  "version": "0.18.9",
+  "version": "0.18.10",
   "description": "把 Gofile 目录、X / Twitter、Twiclip、Telegram 频道媒体或图片视频直链发送到本机 HolyPlayer。",
   "permissions": [
     "activeTab",
@@ -25,7 +25,11 @@
     "https://t.me/*",
     "https://telegram.me/*",
     "https://web.telegram.org/*",
-    "https://*.telesco.pe/*"
+    "https://*.telegram.org/*",
+    "https://*.t.me/*",
+    "https://*.telesco.pe/*",
+    "https://*.telegram-cdn.org/*",
+    "https://*.cdn-telegram.org/*"
   ],
   "background": {
     "service_worker": "background.js"

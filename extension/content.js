@@ -40,7 +40,7 @@
     '.dot { width: 7px; height: 7px; border-radius: 50%; background: #7dffa1; }',
     '.picker { position: fixed; inset: 0; z-index: 2147483647; pointer-events: auto; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.68); backdrop-filter: blur(10px); }',
     '.picker[hidden] { display: none; }',
-    '.picker-card { width: min(720px, 100%); max-height: min(760px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
+    '.picker-card { width: min(880px, 100%); max-height: min(820px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
     '.picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 18px 20px 12px; }',
     '.picker-head strong { display: block; font-size: 16px; letter-spacing: .01em; }',
     '.picker-sub { margin: 5px 0 0; color: #98a3bb; font-size: 12px; line-height: 1.55; }',
@@ -59,14 +59,14 @@
     '.picker-group-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: #dce3f4; }',
     '.picker-group-meta { flex: none; color: #8794ad; font-size: 11px; }',
     '.picker-rows { display: flex; flex-direction: column; }',
-    '.picker-row { display: grid; grid-template-columns: 20px 46px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid rgba(255,255,255,.055); cursor: pointer; }',
+    '.picker-row { display: grid; grid-template-columns: 22px 92px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid rgba(255,255,255,.055); cursor: pointer; }',
     '.picker-row:hover { background: rgba(127,147,255,.08); }',
     '.picker-row.is-off { opacity: .48; }',
-    '.picker-thumb { width: 46px; height: 46px; border-radius: 8px; overflow: hidden; background: #1a2030; display: flex; align-items: center; justify-content: center; color: #91a0bd; font-size: 10px; font-weight: 600; }',
+    '.picker-thumb { width: 92px; height: 92px; border-radius: 10px; overflow: hidden; background: #1a2030; display: flex; align-items: center; justify-content: center; color: #91a0bd; font-size: 10px; font-weight: 600; }',
     '.picker-thumb img, .picker-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }',
-    '.picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #e1e7f5; }',
-    '.picker-meta { margin-top: 2px; color: #8592aa; font-size: 10.5px; }',
-    '.picker-badge { color: #9fb1ff; font-size: 10.5px; white-space: nowrap; }',
+    '.picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #e1e7f5; }',
+    '.picker-meta { margin-top: 3px; color: #8592aa; font-size: 11.5px; }',
+    '.picker-badge { color: #9fb1ff; font-size: 11px; white-space: nowrap; }',
     '.picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid rgba(255,255,255,.08); }',
     '.picker-hint { color: #8794ad; font-size: 11px; line-height: 1.45; }',
     '.picker-actions { display: flex; gap: 8px; flex: none; }',
@@ -74,7 +74,7 @@
     '.picker-btn:hover { background: rgba(255,255,255,.12); }',
     '.picker-btn.primary { border-color: transparent; background: linear-gradient(135deg, #6f86ff, #8f6bff); color: #fff; }',
     '.picker-btn:disabled { opacity: .45; cursor: default; }',
-    '@media (max-width: 520px) { .picker { padding: 8px; } .picker-card { max-height: calc(100vh - 16px); } .picker-head { padding: 14px 14px 10px; } .picker-source, .picker-tools { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; } .picker-list { padding-left: 10px; padding-right: 10px; } .picker-foot { padding: 10px 14px 12px; } .picker-hint { display: none; } .picker-row { grid-template-columns: 20px 40px minmax(0,1fr); } .picker-thumb { width: 40px; height: 40px; } .picker-badge { display: none; } }',
+    '@media (max-width: 520px) { .picker { padding: 8px; } .picker-card { max-height: calc(100vh - 16px); } .picker-head { padding: 14px 14px 10px; } .picker-source, .picker-tools { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; } .picker-list { padding-left: 10px; padding-right: 10px; } .picker-foot { padding: 10px 14px 12px; } .picker-hint { display: none; } .picker-row { grid-template-columns: 22px 72px minmax(0,1fr); } .picker-thumb { width: 72px; height: 72px; } .picker-badge { display: none; } }',
     '</style>',
     '<div class="wrap">',
     '  <div class="picker" hidden>',
@@ -177,6 +177,28 @@
     });
   }
 
+  let pickerVideoObserver = null;
+  function observePickerVideo(video) {
+    if (!('IntersectionObserver' in window)) {
+      if (video.dataset.src) video.src = video.dataset.src;
+      return;
+    }
+    if (!pickerVideoObserver) {
+      pickerVideoObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const node = entry.target;
+          if (node.dataset.src) {
+            node.src = node.dataset.src;
+            delete node.dataset.src;
+          }
+          pickerVideoObserver.unobserve(node);
+        }
+      }, { root: pickerList, rootMargin: '240px' });
+    }
+    pickerVideoObserver.observe(video);
+  }
+
   function pickerThumb(file) {
     const thumb = document.createElement('span');
     thumb.className = 'picker-thumb';
@@ -186,16 +208,21 @@
       const video = document.createElement('video');
       video.muted = true;
       video.playsInline = true;
-      video.preload = 'metadata';
-      video.src = src;
+      video.preload = 'none';
+      video.dataset.src = src;
+      video.addEventListener('loadedmetadata', () => {
+        try { video.currentTime = Math.min(0.2, (video.duration || 1) * 0.1); } catch (err) { /* ignore */ }
+      }, { once: true });
       video.addEventListener('error', () => {
         video.remove();
         thumb.textContent = '视频';
       }, { once: true });
+      observePickerVideo(video);
       thumb.appendChild(video);
     } else {
       const img = document.createElement('img');
       img.loading = 'lazy';
+      img.decoding = 'async';
       img.alt = '';
       img.src = src;
       img.addEventListener('error', () => {
@@ -208,6 +235,7 @@
   }
 
   function pickerRender() {
+    if (pickerVideoObserver) pickerVideoObserver.disconnect();
     pickerList.replaceChildren();
     pickerState.groups.forEach((group, gi) => {
       const card = document.createElement('div');
@@ -292,6 +320,7 @@
     pickerState.resolve = null;
     pickerState.groups = [];
     pickerState.selected = new Set();
+    if (pickerVideoObserver) pickerVideoObserver.disconnect();
     pickerList.replaceChildren();
     if (resolve) resolve(result);
   }
@@ -503,10 +532,10 @@
     });
   }
 
-  function streamAndUpload(port, uploadId, files, total) {
+  function streamAndUpload(port, uploadId, files, total, initialDone = 0, initialErrors = []) {
     return new Promise((resolve, reject) => {
       const requestId = 'str_' + Math.random().toString(36).slice(2);
-      const state = { requestId, done: 0, errors: [] };
+      const state = { requestId, done: initialDone, errors: initialErrors.slice() };
       activeUpload = state;
       let failed = false;
       const fail = (err) => {
@@ -562,6 +591,43 @@
       });
       postMain('stream', { requestId, files });
     });
+  }
+
+  function needsBackgroundFetch(src) {
+    try {
+      const url = new URL(String(src || ''), location.href);
+      return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== location.origin;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  async function uploadTelegramFiles(port, uploadId, files, total) {
+    const remote = [];
+    const local = [];
+    for (const file of files) {
+      if (needsBackgroundFetch(file.src)) remote.push(file);
+      else local.push(file);
+    }
+    let done = 0;
+    const errors = [];
+    for (const file of remote) {
+      show('正在读取 ' + Math.min(done + 1, total) + '/' + total + ' · ' + (file.name || '媒体'));
+      const reply = await port.request({
+        cmd: 'fetch',
+        uploadId,
+        gi: file.gi,
+        fi: file.fi,
+        url: file.src
+      }, 600000);
+      if (!reply || !reply.ok) {
+        errors.push((reply && reply.error) || '读取媒体失败');
+        continue;
+      }
+      done += 1;
+    }
+    if (!local.length) return { done, errors };
+    return streamAndUpload(port, uploadId, local, total, done, errors);
   }
 
   async function openTmePicker(sourceId, stack = true) {
@@ -655,7 +721,7 @@
             files.push({ gi, fi, src: file.src, name: file.name });
           });
         });
-        const state = await streamAndUpload(port, uploadId, files, pickedTotal);
+        const state = await uploadTelegramFiles(port, uploadId, files, pickedTotal);
         if (state.errors.length) {
           await port.request({ cmd: 'abort', uploadId }, 10000);
           throw new Error('有媒体没有读取成功：' + state.errors.slice(0, 2).join('；'));
@@ -726,13 +792,17 @@
   });
 
   function visibleViewerHost() {
-    const selectors = ['#MediaViewer', '.media-viewer-whole', '.MediaViewer', '.media-viewer-container', '.media-viewer-movers', '.MediaViewerSlide--active', '.media-viewer-content', '.media-viewer', '[class*="MediaViewer"]', '[class*="media-viewer"]'];
+    const nodes = [];
+    const direct = document.getElementById('MediaViewer');
+    if (direct) nodes.push(direct);
+    const selectors = ['.media-viewer-whole', '.MediaViewer', '.media-viewer-container', '.media-viewer-movers', '.MediaViewerSlide--active', '.media-viewer-content', '.media-viewer'];
     for (const selector of selectors) {
-      for (const node of document.querySelectorAll(selector)) {
-        const rect = node.getBoundingClientRect();
-        const style = window.getComputedStyle(node);
-        if (rect.width > 50 && rect.height > 50 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0) return node;
-      }
+      const node = document.querySelector(selector);
+      if (node) nodes.push(node);
+    }
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 50 && rect.height > 50) return node;
     }
     return null;
   }
@@ -742,15 +812,21 @@
     if (root.parentElement !== parent) parent.appendChild(root);
   }
 
-  syncGrabRoot();
   let syncRootTimer = 0;
-  const rootObserver = new MutationObserver(() => {
+  function scheduleSyncGrabRoot(delay = 80) {
     if (syncRootTimer) return;
     syncRootTimer = setTimeout(() => {
       syncRootTimer = 0;
       syncGrabRoot();
-    }, 60);
-  });
-  rootObserver.observe(document.documentElement, { childList: true, subtree: true });
-  setInterval(syncGrabRoot, 1200);
+    }, delay);
+  }
+
+  syncGrabRoot();
+  // Telegram mutates its DOM constantly (messages, animations). Observing the
+  // whole tree made the extension feel laggy, so only re-check after a user
+  // action that can open or close the media viewer.
+  document.addEventListener('pointerdown', () => scheduleSyncGrabRoot(80), true);
+  document.addEventListener('keydown', () => scheduleSyncGrabRoot(80), true);
+  document.addEventListener('fullscreenchange', () => scheduleSyncGrabRoot(60), true);
+  window.addEventListener('focus', () => scheduleSyncGrabRoot(60));
 })();
