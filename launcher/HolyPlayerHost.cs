@@ -17,15 +17,19 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HolyPlayer")]
 [assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
 [assembly: AssemblyProduct("HolyPlayer")]
-[assembly: AssemblyVersion("0.18.12.0")]
-[assembly: AssemblyFileVersion("0.18.12.0")]
-[assembly: AssemblyInformationalVersion("0.18.12")]
+[assembly: AssemblyVersion("0.18.13.0")]
+[assembly: AssemblyFileVersion("0.18.13.0")]
+[assembly: AssemblyInformationalVersion("0.18.13")]
 
 namespace HolyPlayer
 {
     internal static class Program
     {
         private static Mutex _mutex;
+        private static EventWaitHandle _activateEvent;
+
+        private const string MutexName = @"Local\HolyPlayer.Desktop.SingleInstance";
+        private const string ActivateEventName = @"Local\HolyPlayer.Desktop.Activate";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -33,17 +37,36 @@ namespace HolyPlayer
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string windowName);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         [STAThread]
         private static void Main()
         {
             try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); }
             catch { try { SetProcessDPIAware(); } catch { } }
 
+            bool eventCreated;
+            try
+            {
+                _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName, out eventCreated);
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Create activation event failed: " + ex.Message);
+            }
+
             bool created;
-            _mutex = new Mutex(true, @"Local\HolyPlayer.Desktop.SingleInstance", out created);
+            _mutex = new Mutex(true, MutexName, out created);
             if (!created)
             {
-                MessageBox.Show("HolyPlayer 已经在运行。", "HolyPlayer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                SignalExistingInstance();
                 return;
             }
 
@@ -52,8 +75,62 @@ namespace HolyPlayer
             Application.ThreadException += (s, e) => HostLog.Write("UI exception: " + e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => HostLog.Write("Fatal exception: " + e.ExceptionObject);
 
-            Application.Run(new MainForm());
+            var form = new MainForm();
+            StartActivationListener(form);
+            Application.Run(form);
             GC.KeepAlive(_mutex);
+        }
+
+        private static void SignalExistingInstance()
+        {
+            try
+            {
+                if (_activateEvent != null) _activateEvent.Set();
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Signal existing instance failed: " + ex.Message);
+            }
+
+            // Fallback for the rare case where the event was not available.
+            try
+            {
+                IntPtr hwnd = FindWindow(null, "HolyPlayer");
+                if (hwnd == IntPtr.Zero) return;
+                ShowWindowAsync(hwnd, 9); // SW_RESTORE
+                ShowWindowAsync(hwnd, 5); // SW_SHOW
+                SetForegroundWindow(hwnd);
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Activate existing window failed: " + ex.Message);
+            }
+        }
+
+        private static void StartActivationListener(MainForm form)
+        {
+            if (_activateEvent == null) return;
+            var thread = new Thread(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        _activateEvent.WaitOne();
+                        if (form.IsDisposed) return;
+                        form.BeginInvoke(new Action(form.RestoreFromTray));
+                    }
+                    catch (ObjectDisposedException) { return; }
+                    catch (InvalidOperationException) { return; }
+                    catch (Exception ex)
+                    {
+                        HostLog.Write("Activation listener failed: " + ex.Message);
+                    }
+                }
+            });
+            thread.IsBackground = true;
+            thread.Name = "HolyPlayer.Activate";
+            thread.Start();
         }
     }
 
@@ -97,7 +174,9 @@ namespace HolyPlayer
         private readonly string _appDir = AppDomain.CurrentDomain.BaseDirectory;
         private NotifyIcon _tray;
         private Icon _appIcon;
-        private bool _trayTipShown;
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -379,17 +458,6 @@ namespace HolyPlayer
             {
                 e.Cancel = true;
                 Hide();
-                if (!_trayTipShown)
-                {
-                    _trayTipShown = true;
-                    try
-                    {
-                        _tray.ShowBalloonTip(2200, "HolyPlayer 仍在后台",
-                            "媒体服务与插件入库监听继续运行；AI 模型仍会按空闲规则自动释放。",
-                            ToolTipIcon.Info);
-                    }
-                    catch { }
-                }
                 return;
             }
             _allowClose = true;
@@ -413,13 +481,14 @@ namespace HolyPlayer
             return true;
         }
 
-        private void RestoreFromTray()
+        internal void RestoreFromTray()
         {
             if (IsDisposed) return;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+            try { SetForegroundWindow(Handle); } catch { }
         }
 
         private void ExitFromTray()

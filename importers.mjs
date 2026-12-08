@@ -637,23 +637,28 @@ async function resolveTelegram(pageUrl) {
   if (info.kind === 'unsupported') {
     throw new Error('无法识别这个 Telegram 链接，只支持 t.me/<频道>、t.me/s/<频道> 或 t.me/<频道>/<消息编号>');
   }
-  const html = await fetchTelegramPage(info.url);
-  const parsed = parseTelegramPage(html, pageUrl);
-  let posts = parsed.posts;
+  let parsed = null;
+  let posts = [];
   if (info.kind === 'post') {
-    posts = parsed.posts.filter((post) => post.postId === info.postId);
-    if (!posts.length) {
-      const embedUrl = 'https://t.me/' + info.channel + '/' + info.postId + '?embed=1&mode=tme';
-      try {
-        const embedHtml = await fetchTelegramPage(embedUrl);
-        const embedParsed = parseTelegramPage(embedHtml, pageUrl);
-        posts = embedParsed.posts.filter((post) => post.postId === info.postId);
-        if (posts.length) parsed.channelName = embedParsed.channelName || parsed.channelName;
-      } catch (err) { /* keep original error below */ }
-    }
-    if (!posts.length) {
-      throw new Error('没有在这个 Telegram 帖子里找到可下载的图片或视频（可能是纯文字、已删除，或需要登录）');
-    }
+    // A single message link is much more reliable through Telegram's embed
+    // page than through the channel preview, which may not include older posts.
+    const embedUrl = 'https://t.me/' + info.channel + '/' + info.postId + '?embed=1&mode=tme';
+    try {
+      const embedHtml = await fetchTelegramPage(embedUrl);
+      const embedParsed = parseTelegramPage(embedHtml, pageUrl);
+      const embedPosts = embedParsed.posts.filter((post) => post.postId === info.postId);
+      if (embedPosts.length) { parsed = embedParsed; posts = embedPosts; }
+    } catch (err) { /* fall back to the channel preview below */ }
+  }
+  if (!parsed) {
+    const html = await fetchTelegramPage(info.url);
+    parsed = parseTelegramPage(html, pageUrl);
+    posts = info.kind === 'post'
+      ? parsed.posts.filter((post) => post.postId === info.postId)
+      : parsed.posts;
+  }
+  if (info.kind === 'post' && !posts.length) {
+    throw new Error('没有在这个 Telegram 帖子里找到可下载的图片或视频（可能是纯文字、已删除、受保护，或需要登录）');
   }
   const groups = telegramGroupsFromPosts({ ...info, channel: info.channel || parsed.channel }, { ...parsed, posts }, pageUrl);
   if (!groups.length) {
