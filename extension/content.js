@@ -416,7 +416,15 @@
     if (!groups.length) return;
     closePicker(groups);
   });
-  pickerDownload.addEventListener('click', () => closePicker({ capture: true }));
+  pickerDownload.addEventListener('click', () => {
+    const groups = pickerSelectedGroups();
+    if (!groups.length) {
+      closePicker({ capture: true });
+      return;
+    }
+    groups.capture = true;
+    closePicker(groups);
+  });
   pickerCancel.addEventListener('click', () => closePicker(null));
   pickerCloseBtn.addEventListener('click', () => closePicker(null));
   picker.addEventListener('click', (event) => {
@@ -653,6 +661,36 @@
     });
   }
 
+  function requestDiscDownload(files, timeout = 1800000) {
+    return new Promise((resolve, reject) => {
+      const requestId = 'disc_' + Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        reject(new Error('Telegram 下载超时，请稍后在任务中心查看'));
+      }, timeout);
+      pending.set(requestId, {
+        handler: (data) => {
+          if (data.type === 'disc-progress') {
+            show('Telegram 正在下载 ' + data.done + '/' + data.total + ' · ' + (data.name || '媒体'));
+            return;
+          }
+          if (data.type === 'disc-done') {
+            clearTimeout(timer);
+            pending.delete(requestId);
+            resolve(Array.isArray(data.results) ? data.results : []);
+            return;
+          }
+          if (data.type === 'error') {
+            clearTimeout(timer);
+            pending.delete(requestId);
+            reject(new Error(data.error || 'Telegram 原生下载失败'));
+          }
+        }
+      });
+      postMain('download-disc', { requestId, files });
+    });
+  }
+
   function requestCandidates(timeout = 30000) {
     return new Promise((resolve, reject) => {
       const requestId = 'req_' + Math.random().toString(36).slice(2);
@@ -761,11 +799,10 @@
         lastError = err.message || String(err);
       }
       if (!resolved || !resolved.url) {
-        const reply = await port.request({ cmd: 'resolve-doc', docId: file.docId }, 600000);
-        if (!reply || !reply.ok || !reply.url) {
-          throw new Error((reply && reply.error) || lastError || 'Telegram 没有返回视频地址');
-        }
-        resolved = reply;
+        // Do not fall back to the background downloadMediaURL path: that URL is
+        // Telegram's progressive /stream endpoint and returns a repeated 512 KB
+        // prefix for Range requests. Fail loudly instead of importing garbage.
+        throw new Error(lastError || 'Telegram 没有返回完整的视频文件，请刷新页面后重试');
       }
       file.src = resolved.url;
       if (resolved.mime) file.mime = resolved.mime;
@@ -920,14 +957,17 @@
     show('正在读取这条消息的媒体…');
     try {
       if (!(await ensureMain())) throw new Error('无法连接页面脚本，请刷新 web.telegram.org 后重试');
-      const result = await requestMidCandidates(mid, 30000, true);
+      const result = await requestMidCandidates(mid, 30000, false);
       const groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
       if (!groups.length) throw new Error('这条消息里没有找到可导入的图片或视频');
       const total = groups.reduce((sum, group) => sum + group.files.length, 0);
       if (total > 40) throw new Error('这条消息包含 ' + total + ' 个媒体，超过一次 40 个的限制');
-      show('正在导入 ' + total + ' 个媒体…');
-      const job = await uploadTelegramGroups(groups, true, '');
-      show('已导入 ' + (job.imported || total) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+      const summary = await downloadTelegramGroups(groups, true, '');
+      if (summary.captured) {
+        show('已交给 Telegram 下载 ' + summary.captured + ' 个媒体，完成后自动入库。\n下载期间请保持此页面打开。');
+      } else {
+        show('已导入 ' + (summary.imported || total) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+      }
       setTimeout(hide, 9000);
     } catch (err) {
       show(err.message || '导入失败', true);
@@ -975,10 +1015,12 @@
         file.name = 'telegram-viewer-' + stamp + '-' + seq + (file.ext || '.mp4');
       }));
       show('正在导入 ' + total + ' 个媒体…');
-      const job = await uploadTelegramGroups(groups, true, '');
-      const imported = Number(job && job.imported) || 0;
-      const skipped = Number(job && job.skipped) || 0;
-      if (imported > 0) {
+      const summary = await downloadTelegramGroups(groups, true, '');
+      const imported = Number(summary.imported) || 0;
+      const skipped = Number(summary.skipped) || 0;
+      if (summary.captured > 0) {
+        show('已交给 Telegram 下载 ' + summary.captured + ' 个媒体，完成后自动入库。\n下载期间请保持此页面打开。');
+      } else if (imported > 0) {
         show('已导入 ' + imported + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
       } else if (skipped > 0) {
         show('这条媒体已经在库里，跳过了 ' + skipped + ' 个重复文件。');
@@ -1012,16 +1054,78 @@
     bar.insertBefore(button, bar.firstChild);
   }
 
-  async function startDownloadCapture(sourceId) {
+  async function startDownloadCapture(sourceId, auto = false, hold = false) {
     const response = await chrome.runtime.sendMessage({
       type: 'telegram-capture-start',
-      sourceId: sourceId || ''
+      sourceId: sourceId || '',
+      auto: Boolean(auto),
+      hold: Boolean(hold)
     });
     if (!response || !response.ok) {
       throw new Error((response && response.error) || '无法启动下载监听');
     }
-    show('已开始监听 Telegram 下载。\n在 Telegram 里点击视频的下载按钮，完成后会自动入库。\n监听 20 分钟；读取成功时也可以直接「导入选中」。');
-    setTimeout(hide, 12000);
+    show(auto
+      ? '已开启 Telegram 原生下载，完成后会自动入库。\n下载期间请保持此页面打开。'
+      : '已开始监听 Telegram 下载。\n在 Telegram 里点击视频的下载按钮，完成后会自动入库。\n监听 20 分钟；读取成功时也可以直接「导入选中」。');
+    setTimeout(hide, auto ? 8000 : 12000);
+  }
+
+  function splitTelegramGroups(groups) {
+    const docs = [];
+    const rest = [];
+    (groups || []).forEach((group, gi) => {
+      const keep = [];
+      (group.files || []).forEach((file, fi) => {
+        if (file && file.docId) {
+          docs.push({ docId: file.docId, name: file.name || '', gi, fi });
+        } else {
+          keep.push(file);
+        }
+      });
+      if (keep.length) rest.push({ title: group.title, mid: group.mid, files: keep });
+    });
+    return { docs, rest };
+  }
+
+  async function downloadTelegramGroups(groups, stack, sourceId) {
+    const { docs, rest } = splitTelegramGroups(groups);
+    let captured = 0;
+    let imported = 0;
+    let skipped = 0;
+    // 先走上传路径（图片等没有 docId 的媒体），等它的导入任务结束，再启动
+    // 原生下载。两条路径都会占用服务端唯一的导入任务槽位，同时开始会互相
+    // 打断（表现为「已有导入任务正在进行」）。
+    if (rest.length) {
+      try {
+        const job = await uploadTelegramGroups(rest, stack, sourceId);
+        imported = Number(job.imported) || 0;
+        skipped = Number(job.skipped) || 0;
+      } catch (err) {
+        show('部分非文档媒体导入失败：' + (err.message || err), true);
+      }
+    }
+    if (docs.length) {
+      // hold=true：先只把下载完成事件排进队列，等这一批全部结束再一次性入库，
+      // 避免每个文件各起一个导入任务/各建一个文件夹。
+      await startDownloadCapture(sourceId, true, true);
+      show('已交给 Telegram 下载 ' + docs.length + ' 个媒体…');
+      try {
+        const results = await requestDiscDownload(docs);
+        const failed = results.filter((item) => !item.ok);
+        captured = results.length - failed.length;
+        if (!captured && failed.length) {
+          throw new Error('Telegram 原生下载失败：' + (failed[0].error || '未知错误'));
+        }
+        if (failed.length) {
+          show('有 ' + failed.length + ' 个媒体没有开始下载，请查看 Telegram 下载列表。', true);
+        }
+      } finally {
+        // 等 chrome.downloads 的 complete 事件把路径写进队列后再放行。
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await chrome.runtime.sendMessage({ type: 'telegram-capture-release' }).catch(() => {});
+      }
+    }
+    return { captured, imported, skipped };
   }
 
   async function openTmePicker(sourceId, stack = true) {
@@ -1049,7 +1153,19 @@
         return;
       }
       if (picked.capture) {
-        await startDownloadCapture(sourceId);
+        const groups = Array.isArray(picked) ? picked : [];
+        if (!groups.length) {
+          await startDownloadCapture(sourceId);
+          return;
+        }
+        setBusy(true, '下载中…');
+        const summary = await downloadTelegramGroups(groups, stack, sourceId);
+        if (summary.captured) {
+          show('已交给 Telegram 下载 ' + summary.captured + ' 个媒体，完成后自动入库。\n下载期间请保持此页面打开。');
+        } else {
+          show('已导入 ' + (summary.imported || 0) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+        }
+        setTimeout(hide, 9000);
         return;
       }
       const count = picked.reduce((sum, group) => sum + group.files.length, 0);
@@ -1101,7 +1217,19 @@
         return;
       }
       if (picked.capture) {
-        await startDownloadCapture(sourceId);
+        const groups = Array.isArray(picked) ? picked : [];
+        if (!groups.length) {
+          await startDownloadCapture(sourceId);
+          return;
+        }
+        setBusy(true, '下载中…');
+        const summary = await downloadTelegramGroups(groups, stack, sourceId);
+        if (summary.captured) {
+          show('已交给 Telegram 下载 ' + summary.captured + ' 个媒体，完成后自动入库。\n下载期间请保持此页面打开。');
+        } else {
+          show('已导入 ' + (summary.imported || 0) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+        }
+        setTimeout(hide, 9000);
         return;
       }
       const pickedTotal = picked.reduce((sum, group) => sum + group.files.length, 0);

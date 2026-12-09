@@ -118,6 +118,8 @@ async function startDownloadCapture(message, tabId) {
     [CAPTURE_KEY]: {
       sourceId: String(message.sourceId || ''),
       tabId: Number(tabId) || 0,
+      auto: Boolean(message.auto),
+      hold: Boolean(message.hold),
       startedAt: now,
       expiresAt: now + CAPTURE_TTL_MS
     },
@@ -126,7 +128,9 @@ async function startDownloadCapture(message, tabId) {
   if (tabId) {
     await chrome.tabs.sendMessage(tabId, {
       type: 'hplayer-capture-status',
-      text: '监听已开启：在 Telegram 里点击视频的下载按钮，完成后会自动入库。'
+      text: message.auto
+        ? '已开启 Telegram 原生下载，完成后会自动入库。'
+        : '监听已开启：在 Telegram 里点击视频的下载按钮，完成后会自动入库。'
     }).catch(() => {});
   }
   return { ok: true, expiresAt: now + CAPTURE_TTL_MS };
@@ -145,7 +149,7 @@ async function enqueueCapturedDownload(item) {
   queue.push({ path, name, size: Number(item.fileSize) || Number(item.totalBytes) || 0 });
   await writeCaptureQueue(queue);
   await notifyCapture(capture, '检测到下载，正在入库：' + name);
-  scheduleCaptureFlush(1200);
+  if (!capture.hold) scheduleCaptureFlush(1200);
 }
 
 function scheduleCaptureFlush(delay) {
@@ -596,6 +600,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     readCapture()
       .then((capture) => sendResponse({ ok: true, active: Boolean(capture), expiresAt: capture ? capture.expiresAt : 0 }))
       .catch(() => sendResponse({ ok: true, active: false }));
+    return true;
+  }
+  if (message.type === 'telegram-capture-release') {
+    (async () => {
+      const capture = await readCapture();
+      if (!capture) return sendResponse({ ok: true });
+      await chrome.storage.local.set({
+        [CAPTURE_KEY]: Object.assign({}, capture, { hold: false, expiresAt: Date.now() + CAPTURE_TTL_MS })
+      });
+      scheduleCaptureFlush(50);
+      sendResponse({ ok: true });
+    })().catch((err) => sendResponse({ ok: false, error: err.message || '无法释放下载队列' }));
     return true;
   }
   if (message.type === 'ping') {

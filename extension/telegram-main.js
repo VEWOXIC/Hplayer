@@ -12,6 +12,7 @@
   const waiters = new Map();
   const cancelled = new Set();
   let busy = false;
+  let discBusy = false;
 
   function send(type, extra) {
     window.postMessage(Object.assign({ __hplayer: 'main', type }, extra || {}), '*');
@@ -174,6 +175,7 @@
     }
     if (media._ === 'messageMediaDocument' && media.document) {
       const doc = media.document;
+      if (doc && doc.id) docObjectCache.set(String(doc.id), doc);
       const attrs = doc.attributes || [];
       const videoAttr = attrs.find((attr) => attr && attr._ === 'documentAttributeVideo');
       const animated = attrs.find((attr) => attr && attr._ === 'documentAttributeAnimated');
@@ -182,17 +184,14 @@
       const isImage = /^image\//i.test(mime) && !isVideo;
       if (!isVideo && !isImage) return [];
       const name = documentName(doc, 'video-' + (msg.id || '') + '.mp4');
-      let url = '';
-      try {
-        url = await downloader.downloadMediaURL({ media: doc });
-      } catch (err) {
-        throw new Error('Telegram 没有返回媒体地址：' + (err.message || err));
-      }
-      if (!url) return [];
       const kind = isVideo ? 'video' : 'image';
       const ext = mediaExtFromName(name, mime, kind);
+      // Do NOT call downloadMediaURL here: for documents it returns Telegram's
+      // progressive /stream URL, which returns the same 512 KB prefix for every
+      // Range request. Leave src empty and let resolveDoc() fetch a real Blob
+      // through downloadMedia() right before upload.
       return [{
-        src: String(url),
+        src: '',
         kind,
         ext,
         docId: String(doc.id || ''),
@@ -240,7 +239,10 @@
       const id = item.getAttribute('data-mid');
       return id && (!isVisible || isVisible(item));
     });
-    if (album.length && !single) {
+    if (album.length) {
+      // A right-click on the album bubble used to pass single=true and then
+      // skip this loop, so only the first item was downloaded. Expand all
+      // album entries regardless of where the user right-clicked.
       for (const item of album) {
         if (items.length >= MAX_FILES) break;
         const itemMid = item.getAttribute('data-mid');
@@ -384,33 +386,100 @@
     }
   }
 
-  const docCache = new Map();
+  const docBlobCache = new Map();
+  // appDocsManager.getDocById() is not available in current Web K builds
+  // (it throws through the manager proxy). Keep the actual document object we
+  // already received from getMessageByPeer, keyed by its id, and reuse it.
+  const docObjectCache = new Map();
+
+  async function docObjectForId(docId) {
+    const id = String(docId || '').trim();
+    if (!id) throw new Error('缺少 Telegram 文档 id');
+    let doc = docObjectCache.get(id) || null;
+    if (doc) return doc;
+    const scope = window.rootScope;
+    const docs = scope && scope.managers && scope.managers.appDocsManager;
+    if (!docs) throw new Error('Telegram 文档管理器尚未就绪，请刷新页面后重试');
+    if (typeof docs.getDocById === 'function') {
+      try { doc = await Promise.resolve(docs.getDocById(id)); } catch (err) { doc = null; }
+    }
+    if (!doc && typeof docs.getDoc === 'function') {
+      try { doc = await Promise.resolve(docs.getDoc(id)); } catch (err) { doc = null; }
+    }
+    if (!doc) throw new Error('Telegram 还没有缓存这个媒体，请先点开它再试');
+    docObjectCache.set(id, doc);
+    return doc;
+  }
 
   async function resolveDoc(docId) {
     const id = String(docId || '').trim();
     if (!id) throw new Error('缺少 Telegram 文档 id');
-    if (docCache.has(id)) return docCache.get(id);
-    const scope = window.rootScope;
-    const docs = scope && scope.managers && scope.managers.appDocsManager;
-    if (!docs) throw new Error('Telegram 文档管理器尚未就绪，请刷新页面后重试');
-    let doc = null;
-    try { doc = docs.getDocById(id); } catch (err) { doc = null; }
-    if (!doc && typeof docs.getDoc === 'function') doc = docs.getDoc(id);
-    if (!doc) throw new Error('Telegram 还没有缓存这个媒体，请先点开它再试');
-    const downloader = window.appDownloadManager;
-    if (!downloader || typeof downloader.downloadMediaURL !== 'function') {
-      throw new Error('Telegram 下载器尚未就绪，请刷新页面后重试');
+    let cached = docBlobCache.get(id);
+    if (!cached) {
+      const doc = await docObjectForId(id);
+      const downloader = window.appDownloadManager;
+      if (!downloader || typeof downloader.downloadMedia !== 'function') {
+        throw new Error('Telegram 下载器尚未就绪，请刷新页面后重试');
+      }
+      // downloadMedia() defaults to a Blob; downloadMediaURL() returns a
+      // progressive /stream URL whose Range responses are broken. Only the
+      // Blob path gives us the complete, playable file in one read.
+      const blob = await downloader.downloadMedia({ media: doc });
+      const real = blob && blob.blob instanceof Blob ? blob.blob : blob;
+      if (!(real instanceof Blob)) throw new Error('Telegram 没有返回完整的媒体文件');
+      cached = {
+        blob: real,
+        name: String(doc.file_name || doc.fileName || ''),
+        mime: String(doc.mime_type || doc.mimeType || ''),
+        size: Number(doc.size) || real.size || 0
+      };
+      docBlobCache.set(id, cached);
     }
-    const url = await downloader.downloadMediaURL({ media: doc });
-    if (!url) throw new Error('Telegram 没有返回媒体地址');
-    const result = {
-      url: String(url),
-      name: String(doc.file_name || doc.fileName || ''),
-      mime: String(doc.mime_type || doc.mimeType || ''),
-      size: Number(doc.size) || 0
+    return {
+      url: URL.createObjectURL(cached.blob),
+      name: cached.name,
+      mime: cached.mime,
+      size: cached.size,
+      objectUrl: true
     };
-    docCache.set(id, result);
-    return result;
+  }
+
+  function releaseDoc(docId) {
+    docBlobCache.delete(String(docId || ''));
+  }
+
+  function safeDownloadName(name) {
+    return String(name || '')
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+  }
+
+  // A 方案：把文件交给 Telegram 自己的 downloadToDisc()。它会优先用
+  // service worker/iframe 流式写盘，不经过本页的 Range 读取，也不会把
+  // 大文件塞进内存。内容脚本已经开启 chrome.downloads 监听，下载完成后
+  // 由后台按本地文件入库。
+  async function downloadDiscFiles(files, requestId) {
+    const downloader = window.appDownloadManager;
+    if (!downloader || typeof downloader.downloadToDisc !== 'function') {
+      throw new Error('当前 Telegram 页面不支持原生下载，请刷新页面后重试');
+    }
+    const results = [];
+    for (const file of files) {
+      const name = safeDownloadName(file.name || '');
+      try {
+        const doc = await docObjectForId(file.docId);
+        const payload = { media: doc };
+        if (name) payload.fileName = name;
+        await downloader.downloadToDisc(payload);
+        results.push({ ok: true, docId: String(file.docId || ''), name });
+      } catch (err) {
+        results.push({ ok: false, docId: String(file.docId || ''), name, error: err.message || String(err) });
+      }
+      send('disc-progress', { requestId, done: results.length, total: files.length, name });
+    }
+    send('disc-done', { requestId, results });
   }
 
   function findMessageNode(mid) {
@@ -442,10 +511,19 @@
     return { chat, viewer: false, groups };
   }
 
-  function collectViewerMedia() {
+  async function collectViewerMedia(viewer) {
     const video = document.querySelector('video.ckin__video, .media-viewer-whole video, .media-viewer video, video');
     if (video) {
+      const holder = (video.closest && video.closest('[data-doc-id]')) ||
+        (viewer && viewer.querySelector('[data-doc-id]'));
+      const docId = holder ? holder.getAttribute('data-doc-id') : '';
       const src = video.currentSrc || video.src || (video.querySelector('source') && video.querySelector('source').src) || '';
+      if (docId) {
+        // Prefer the document id: resolveDoc() will fetch a complete Blob via
+        // Telegram's downloadMedia(). currentSrc is a progressive /stream URL
+        // whose Range responses repeat the first 512 KB and corrupt the file.
+        return [{ src: '', kind: 'video', ext: '.mp4', docId, name: 'telegram-viewer.mp4', mime: 'video/mp4', size: 0, poster: '' }];
+      }
       if (src) {
         return [{ src, kind: 'video', ext: '.mp4', name: 'telegram-viewer.mp4', mime: 'video/mp4', size: 0, poster: '' }];
       }
@@ -481,7 +559,7 @@
     };
     const viewer = findViewer();
     if (viewer) {
-      const items = collectViewerMedia();
+      const items = await collectViewerMedia(viewer);
       if (items.length) {
         const mid = activeMid() || midFor(viewer);
         groups.push({
@@ -590,7 +668,17 @@
         send('file-start', { requestId, gi, fi, name: item.name });
         let offset = 0;
         let type = '';
+        let objectUrl = '';
         try {
+          if (!item.src && item.docId) {
+            const resolved = await resolveDoc(item.docId);
+            item.src = resolved.url;
+            objectUrl = resolved.url;
+            total = Number(resolved.size) || total;
+            if (resolved.name) item.name = resolved.name;
+          }
+          if (!item.src) throw new Error('没有可下载的媒体地址');
+          let firstSignature = '';
           for (;;) {
             if (cancelled.has(requestId)) throw new Error('已取消');
             const end = total > 0 ? Math.min(offset + RANGE_SIZE, total) - 1 : offset + RANGE_SIZE - 1;
@@ -603,14 +691,35 @@
             if (/^text\/html/i.test(contentType)) {
               throw new Error('媒体地址返回了网页，可能登录已过期');
             }
-            if (offset > 0 && res.status === 200) {
-              throw new Error('Telegram 没有按字节范围返回媒体，请更新页面后重试');
+            const range = String(res.headers.get('content-range') || '');
+            const rangeMatch = range.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+            if (offset > 0) {
+              if (res.status !== 206) {
+                throw new Error('Telegram 没有按字节范围返回媒体（HTTP ' + res.status + '），已停止以免生成损坏文件');
+              }
+              if (!rangeMatch) {
+                throw new Error('Telegram 没有返回有效的 Content-Range，已停止以免生成损坏文件');
+              }
+              if (Number(rangeMatch[1]) !== offset) {
+                throw new Error('Telegram 返回的字节范围起点不对（请求 ' + offset + '，实际 ' + rangeMatch[1] + '），已停止以免生成损坏文件');
+              }
             }
             const value = new Uint8Array(await res.arrayBuffer());
             if (!value.length) break;
-            const range = String(res.headers.get('content-range') || '');
-            const rangeTotal = range.match(/\/(\d+)$/);
-            if (!total && rangeTotal) total = Number(rangeTotal[1]) || 0;
+            // Detect the exact failure that produced playable-looking files with
+            // no moov box: every Range response is the same 512 KB prefix.
+            let hash = 2166136261;
+            const sample = Math.min(value.length, 4096);
+            for (let h = 0; h < sample; h += 1) {
+              hash ^= value[h];
+              hash = Math.imul(hash, 16777619);
+            }
+            const signature = value.length + ':' + (hash >>> 0);
+            if (offset === 0) firstSignature = signature;
+            else if (signature === firstSignature) {
+              throw new Error('Telegram 返回了重复的媒体片段，已停止以免生成损坏文件');
+            }
+            if (!total && rangeMatch) total = Number(rangeMatch[3]) || 0;
             for (let p = 0; p < value.length; p += CHUNK_SIZE) {
               if (cancelled.has(requestId)) throw new Error('已取消');
               const slice = value.subarray(p, Math.min(p + CHUNK_SIZE, value.length));
@@ -625,6 +734,9 @@
         } catch (err) {
           send('file-error', { requestId, gi, fi, error: '读取中断：' + (err.message || err) });
           continue;
+        } finally {
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          if (item.docId) releaseDoc(item.docId);
         }
         send('file-done', { requestId, gi, fi, size: offset, type });
       }
@@ -667,6 +779,17 @@
       }).catch((err) => {
         send('error', { requestId: data.requestId, error: err.message || 'Telegram 下载失败' });
       });
+      return;
+    }
+    if (data.type === 'download-disc') {
+      if (busy || discBusy) {
+        send('error', { requestId: data.requestId, error: '正在下载上一批媒体，请稍候' });
+        return;
+      }
+      discBusy = true;
+      downloadDiscFiles(Array.isArray(data.files) ? data.files : [], data.requestId)
+        .catch((err) => send('error', { requestId: data.requestId, error: err.message || 'Telegram 原生下载失败' }))
+        .finally(() => { discBusy = false; });
       return;
     }
     if (data.type === 'stream') {

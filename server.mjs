@@ -2922,6 +2922,19 @@ async function finishUploadJob(job) {
         const ext = path.extname(name).toLowerCase();
         if (ext !== sniffed) name = (ext ? name.slice(0, name.length - ext.length) : name) + sniffed;
       }
+      // A partial Telegram /stream download still looks like a valid MP4 with
+      // ftyp+mdat, but it has no moov and cannot be played. Reject it here so a
+      // broken file never enters the library, even if an old client slips through.
+      if (sniffed === '.mp4' || sniffed === '.mov' || sniffed === '.m4v') {
+        const probed = await probeMp4(file.tmpPath);
+        if (probed && probed.note && /moov|不是有效|无法读取/i.test(probed.note)) {
+          job.failed += 1;
+          job.failedNames.push(file.name || name);
+          await fsp.rm(file.tmpPath, { force: true }).catch(() => {});
+          broadcast({ type: 'import-progress', job: importJobPublic(job) });
+          continue;
+        }
+      }
       const dest = uniquePath(dir, name);
       await moveUploadedFile(file.tmpPath, dest);
       let duplicate = null;
