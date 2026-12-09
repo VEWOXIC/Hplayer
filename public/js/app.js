@@ -86,6 +86,7 @@ const state = {
   watcherTimer: 0,
   currentStackEntry: null,
   drag: null,
+  dragDropped: false,
   groupBusy: false,
   sourceBusy: false,
   mergeJob: null,
@@ -153,6 +154,7 @@ const els = {};
 let thumbObserver = null;
 let sentinelObserver = null;
 let stackDialog = null;
+let dragCloseHandler = null;
 let stackRefs = null;
 let stackPopover = null;
 let stackPopoverRefs = null;
@@ -5813,6 +5815,7 @@ function createCard(entry, index) {
     event.preventDefault();
     event.stopPropagation();
     const drag = state.drag;
+    state.dragDropped = true;
     card.classList.remove('is-drop-target');
     if (entry.type === 'stack') addToGroup({ targetStackId: entry.stack.id }, drag);
     else addToGroup({ targetId: entry.item.id }, drag);
@@ -7381,7 +7384,26 @@ function beginItemDrag(event, payload) {
   if (!payload || !payload.ids || !payload.ids.length) return;
   event.stopPropagation();
   state.drag = payload;
-  if (stackDialog && stackDialog.open) stackDialog.close();
+  state.dragDropped = false;
+  // Keep the <dialog> in the DOM while the native drag is starting: closing it
+  // here removes the drag source and Chromium cancels the whole drag. The
+  // is-drag-out class makes the dialog invisible and click-through instead.
+  const dragDialog = stackDialog && stackDialog.open ? stackDialog : null;
+  if (dragDialog) {
+    dragDialog.classList.add('is-drag-out');
+    // The dialog is modal, so the page behind it is inert until it closes.
+    // Wait for the first real drag event (dragstart alone is too early, closing
+    // there removes the source and cancels the drag), then close it to make the
+    // grid droppable while the native drag continues.
+    const closeOnDrag = () => {
+      if (state.drag !== payload) return;
+      document.removeEventListener('drag', closeOnDrag, true);
+      if (dragCloseHandler === closeOnDrag) dragCloseHandler = null;
+      if (dragDialog.open) dragDialog.close();
+    };
+    dragCloseHandler = closeOnDrag;
+    document.addEventListener('drag', closeOnDrag, true);
+  }
   closeStackPopover(0);
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move';
@@ -7393,7 +7415,18 @@ function beginItemDrag(event, payload) {
 }
 
 function endItemDrag() {
+  if (dragCloseHandler) {
+    document.removeEventListener('drag', dragCloseHandler, true);
+    dragCloseHandler = null;
+  }
+  const dialog = stackDialog;
+  const dropped = state.dragDropped;
   state.drag = null;
+  state.dragDropped = false;
+  if (dialog && dialog.classList.contains('is-drag-out')) {
+    dialog.classList.remove('is-drag-out');
+    if (dropped && dialog.open) dialog.close();
+  }
   document.body.classList.remove('is-dragging', 'is-drag-out');
   const main = document.getElementById('main');
   if (main) main.classList.remove('is-drag-out');
@@ -7462,6 +7495,7 @@ function bindBlankDrop() {
     event.preventDefault();
     if (!drag.fromStackId || drag.ids.length !== 1) return;
     if (event.target.closest && event.target.closest('.card')) return;
+    state.dragDropped = true;
     main.classList.remove('is-drag-out');
     removeFromStack(drag.fromStackId, drag.ids[0]);
   });

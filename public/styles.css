@@ -1216,6 +1216,7 @@ kbd {
 .modal[open] { animation: modal-in 0.24s cubic-bezier(0.2, 0.75, 0.3, 1); }
 @keyframes modal-in { from { opacity: 0; transform: translateY(10px) scale(0.985); } }
 .modal::backdrop { background: rgba(3, 5, 10, 0.66); backdrop-filter: blur(7px); }
+.stack-modal.is-drag-out::backdrop { background: transparent; backdrop-filter: none; pointer-events: none; }
 
 .modal.side-modal {
   position: fixed;
@@ -1903,6 +1904,8 @@ kbd {
 
 /* ---------------- stack modal (created dynamically) ---------------- */
 .stack-modal { width: min(1080px, calc(100vw - 36px)); max-height: 88vh; }
+.stack-modal.is-drag-out { opacity: 0; pointer-events: none; }
+.stack-modal .hover-stage { pointer-events: none; }
 .stack-modal.has-hover-stage { overflow: visible; }
 .modal.has-tag-dock { overflow: visible; }
 .stack-modal .modal-inner { padding: 22px 24px 24px; }
