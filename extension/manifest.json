@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HolyPlayer 媒体归拢",
-  "version": "0.19.10",
+  "version": "0.19.11",
   "description": "把 Gofile 目录、X / Twitter、Twiclip、Telegram 频道媒体或图片视频直链发送到本机 HolyPlayer。",
   "permissions": [
     "activeTab",

@@ -917,7 +917,7 @@
     show('正在读取这条消息的媒体…');
     try {
       if (!(await ensureMain())) throw new Error('无法连接页面脚本，请刷新 web.telegram.org 后重试');
-      const result = await requestMidCandidates(mid);
+      const result = await requestMidCandidates(mid, 30000, true);
       const groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
       if (!groups.length) throw new Error('这条消息里没有找到可导入的图片或视频');
       const total = groups.reduce((sum, group) => sum + group.files.length, 0);
