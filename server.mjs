@@ -3137,6 +3137,7 @@ async function runLocalImportJob(job) {
         duplicate = null;
       }
       if (duplicate) {
+        file.duplicate = true;
         job.skipped += 1;
         job.skippedNames.push(file.name);
         job.bytesDone += Number(file.size) || 0;
@@ -3204,7 +3205,7 @@ async function runLocalImportJob(job) {
     if (job.removeSource) {
       const removable = [];
       for (const file of job.groups[0].files) {
-        if (!file.destPath) continue;
+        if (!file.destPath && !file.duplicate) continue;
         // Never recycle files that already live inside a managed media source.
         if (mediaSourceForPath(file.srcPath)) {
           job.removeSkipped += 1;

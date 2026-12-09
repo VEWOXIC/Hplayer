@@ -1282,15 +1282,34 @@ function openTrashDialog() {
   if (!els.trashDialog.open) els.trashDialog.showModal();
 }
 
+let cardMenuHostOverflow = null;
+
 function hideCardMenu() {
   if (!els.cardMenu) return;
   els.cardMenu.hidden = true;
+  const host = els.cardMenu.parentElement;
+  if (host && host !== document.body) {
+    host.style.overflow = cardMenuHostOverflow || '';
+    cardMenuHostOverflow = null;
+    document.body.append(els.cardMenu);
+  }
   cardMenuEntry = null;
 }
 
-function openCardMenu(event, entry) {
+function openCardMenu(event, entry, host = null) {
   if (!els.cardMenu) return;
   cardMenuEntry = entry;
+  const mount = host && host.isConnected ? host : document.body;
+  const previous = els.cardMenu.parentElement;
+  if (previous && previous !== document.body && previous !== mount) {
+    previous.style.overflow = cardMenuHostOverflow || '';
+    cardMenuHostOverflow = null;
+  }
+  if (mount !== document.body && els.cardMenu.parentElement !== mount) {
+    cardMenuHostOverflow = mount.style.overflow || '';
+    mount.style.overflow = 'visible';
+  }
+  if (els.cardMenu.parentElement !== mount) mount.append(els.cardMenu);
   const isStack = entry.type === 'stack';
   const item = isStack ? entry.cover : entry.cover;
   for (const button of els.cardMenu.querySelectorAll('[data-menu]')) {
@@ -1316,10 +1335,15 @@ function openCardMenu(event, entry) {
 
 function handleCardMenu(action) {
   const entry = cardMenuEntry;
+  const host = els.cardMenu ? els.cardMenu.parentElement : null;
+  const stackHost = host && host.classList && host.classList.contains('stack-modal') ? host : null;
   hideCardMenu();
   if (!entry) return;
   const item = entry.cover;
   if (!item) return;
+  if (stackHost && stackHost.open && (action === 'open' || action === 'similar' || action === 'trash')) {
+    stackHost.close();
+  }
   if (action === 'open') openEntry(entry);
   else if (action === 'like') toggleLike(item);
   else if (action === 'block') toggleBlock(item);
@@ -6767,6 +6791,7 @@ function ensureStackDialog() {
   stackRefs.close.addEventListener('click', () => stackDialog.close());
   stackDialog.addEventListener('click', (event) => { if (event.target === stackDialog) stackDialog.close(); });
   stackDialog.addEventListener('close', () => {
+    hideCardMenu();
     if (tagPopoverCard && stackDialog.contains(tagPopoverCard)) closeTagPopover(0);
     stopStackPreviews(stackDialog);
   });
@@ -6892,6 +6917,13 @@ function createStackItem(item, entry, compact) {
   cell.addEventListener('click', play);
   cell.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); play(); }
+  });
+  cell.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    stopHoverPreview(cell);
+    if (tagPopoverCard === cell) closeTagPopover(0);
+    openCardMenu(event, itemEntry, stackDialog && stackDialog.open ? stackDialog : null);
   });
   cell.addEventListener('mouseenter', () => startHoverPreview(cell, entry, item));
   cell.addEventListener('mouseleave', () => {

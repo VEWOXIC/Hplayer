@@ -197,7 +197,7 @@ async function drainCaptureQueue() {
       const payload = {
         sourceId: source.id,
         paths,
-        removeSource: false,
+        removeSource: true,
         dedupe: true
       };
       if (paths.length >= 2) {
