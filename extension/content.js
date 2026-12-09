@@ -23,6 +23,7 @@
   let mainReady = false;
   let mainInjected = false;
   let activeUpload = null;
+  const TG_NOISE = /avatar|emoji|sticker|profile|icon|logo|reaction|badge|qrcode/i;
 
   const root = document.createElement('div');
   root.id = 'hplayer-grab-root';
@@ -39,6 +40,10 @@
     '.btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 0; border-radius: 999px; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; background: linear-gradient(135deg, #6f86ff, #8f6bff); box-shadow: 0 8px 24px rgba(111,134,255,.4); }',
     '.btn:disabled { opacity: .6; cursor: default; }',
     '.dot { width: 7px; height: 7px; border-radius: 50%; background: #7dffa1; }',
+    '.tg-menu { position: fixed; pointer-events: auto; z-index: 2147483647; min-width: 196px; padding: 6px; border-radius: 11px; background: #11141c; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 16px 46px rgba(0,0,0,.55); font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }',
+    '.tg-menu[hidden] { display: none; }',
+    '.tg-menu button { display: block; width: 100%; padding: 9px 11px; border: 0; border-radius: 7px; background: transparent; color: #e8ebf5; font-size: 12.5px; text-align: left; cursor: pointer; }',
+    '.tg-menu button:hover { background: rgba(127,147,255,.16); }',
     '.picker { position: fixed; inset: 0; z-index: 2147483647; pointer-events: auto; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(3,6,12,.84); }',
     '.picker[hidden] { display: none; }',
     '.picker-card { width: min(940px, 100%); max-height: min(860px, calc(100vh - 32px)); display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: #0e121b; color: #e8ebf5; border: 1px solid rgba(255,255,255,.14); box-shadow: 0 24px 80px rgba(0,0,0,.6); }',
@@ -79,6 +84,7 @@
     '.picker-btn:disabled { opacity: .45; cursor: default; }',
     '@media (max-width: 520px) { .picker { padding: 8px; } .picker-card { max-height: calc(100vh - 16px); } .picker-head { padding: 14px 14px 10px; } .picker-source, .picker-tools { margin-left: 14px; margin-right: 14px; padding-left: 0; padding-right: 0; } .picker-list { padding-left: 10px; padding-right: 10px; } .picker-foot { padding: 10px 14px 12px; } .picker-hint { display: none; } .picker-row { grid-template-columns: 22px 80px minmax(0,1fr); } .picker-thumb { width: 80px; height: 80px; } .picker-badge { display: none; } }',
     '</style>',
+    '<div class="tg-menu" hidden><button type="button" data-act="download">下载这条消息的媒体</button><button type="button" data-act="copy">复制媒体链接</button></div>',
     '<div class="wrap">',
     '  <div class="picker" hidden>',
     '    <div class="picker-card" role="dialog" aria-modal="true" aria-label="选择 Telegram 媒体">',
@@ -108,6 +114,7 @@
   const pickerDownload = shadow.querySelector('.picker-download');
   const pickerCloseBtn = shadow.querySelector('.picker-x');
   const pickerHint = shadow.querySelector('.picker-hint');
+  const tgMenu = shadow.querySelector('.tg-menu');
   const pickerState = { groups: [], selected: new Set(), resolve: null };
 
   function show(text, isError = false) {
@@ -421,6 +428,44 @@
       event.stopPropagation();
       closePicker(null);
     }
+    if (event.key === 'Escape' && !tgMenu.hidden) hideTelegramMenu();
+  }, true);
+
+  tgMenu.addEventListener('click', (event) => {
+    const button = event.target && event.target.closest ? event.target.closest('button[data-act]') : null;
+    if (!button) return;
+    const action = button.getAttribute('data-act');
+    const context = tgMenuContext;
+    hideTelegramMenu();
+    if (!context || !context.mid) return;
+    if (action === 'download') downloadMessageMedia(context.mid);
+    else if (action === 'copy') copyMessageMedia(context.mid);
+  });
+
+  document.addEventListener('contextmenu', (event) => {
+    if (!isTelegramWeb) return;
+    const context = telegramMessageContext(event.target);
+    if (!context || !context.mid || !hasMessageMedia(context.node)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    showTelegramMenu(event.clientX, event.clientY, context);
+  }, true);
+
+  document.addEventListener('pointerdown', (event) => {
+    if (tgMenu.hidden) return;
+    const path = event.composedPath ? event.composedPath() : [];
+    // Clicks inside the shadow UI are retargeted to the host when observed
+    // from the document, so composedPath() may only contain `root`.
+    if (path.includes(tgMenu) || path.includes(root) || root.contains(event.target)) return;
+    const rect = tgMenu.getBoundingClientRect();
+    const x = Number(event.clientX) || 0;
+    const y = Number(event.clientY) || 0;
+    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return;
+    hideTelegramMenu();
+  }, true);
+
+  document.addEventListener('scroll', () => {
+    if (!tgMenu.hidden) hideTelegramMenu();
   }, true);
 
   function setBusy(busy, text) {
@@ -558,6 +603,48 @@
     };
   }
 
+  function requestMidCandidates(mid, timeout = 30000) {
+    return new Promise((resolve, reject) => {
+      const requestId = 'mid_' + Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        reject(new Error('读取这条消息超时，请刷新 Telegram 页面后重试'));
+      }, timeout);
+      pending.set(requestId, {
+        resolve: (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+      postMain('collect-mid', { requestId, mid });
+    });
+  }
+
+  function requestDoc(docId, timeout = 600000) {
+    return new Promise((resolve, reject) => {
+      const requestId = 'doc_' + Math.random().toString(36).slice(2);
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        reject(new Error('Telegram 准备媒体超时'));
+      }, timeout);
+      pending.set(requestId, {
+        resolve: (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+      postMain('resolve-doc', { requestId, docId });
+    });
+  }
+
   function requestCandidates(timeout = 30000) {
     return new Promise((resolve, reject) => {
       const requestId = 'req_' + Math.random().toString(36).slice(2);
@@ -652,16 +739,29 @@
   async function prepareTelegramDocs(port, files, total) {
     let index = 0;
     for (const file of files) {
-      if (!file.docId) continue;
+      if (!file.docId || file.src) continue;
       index += 1;
       show('正在让 Telegram 准备视频 ' + index + '/' + total + '…');
-      const reply = await port.request({ cmd: 'resolve-doc', docId: file.docId }, 600000);
-      if (!reply || !reply.ok || !reply.url) {
-        throw new Error((reply && reply.error) || 'Telegram 没有返回视频地址');
+      let resolved = null;
+      let lastError = '';
+      try {
+        // The page already owns the document and its download manager. Asking
+        // it directly avoids a second MAIN-world injection and works with the
+        // current Web K session even when chrome.scripting is unavailable.
+        resolved = await requestDoc(file.docId);
+      } catch (err) {
+        lastError = err.message || String(err);
       }
-      file.src = reply.url;
-      if (reply.mime) file.mime = reply.mime;
-      if (reply.name) file.resolvedName = reply.name;
+      if (!resolved || !resolved.url) {
+        const reply = await port.request({ cmd: 'resolve-doc', docId: file.docId }, 600000);
+        if (!reply || !reply.ok || !reply.url) {
+          throw new Error((reply && reply.error) || lastError || 'Telegram 没有返回视频地址');
+        }
+        resolved = reply;
+      }
+      file.src = resolved.url;
+      if (resolved.mime) file.mime = resolved.mime;
+      if (resolved.name) file.resolvedName = resolved.name;
     }
   }
 
@@ -692,6 +792,202 @@
     }
     if (!local.length) return { done, errors };
     return streamAndUpload(port, uploadId, local, total, done, errors);
+  }
+
+  async function uploadTelegramGroups(groups, stack, sourceId) {
+    const total = groups.reduce((sum, group) => sum + group.files.length, 0);
+    if (!total) throw new Error('没有要导入的媒体');
+    if (total > 40) throw new Error('一次最多导入 40 个媒体，请减少选择');
+    const metaGroups = groups.map((group) => ({
+      title: group.title,
+      kind: 'telegram',
+      pageUrl: location.href,
+      files: group.files.map((file) => ({ name: file.name, type: file.type, size: 0 }))
+    }));
+    const port = connectUpload();
+    try {
+      const begin = await port.request({ cmd: 'begin', groups: metaGroups, stack: stack !== false, sourceId }, 20000);
+      if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'HolyPlayer 没有开始上传任务');
+      const uploadId = begin.uploadId;
+      show('正在读取 ' + total + ' 个媒体…');
+      const files = [];
+      groups.forEach((group, gi) => {
+        group.files.forEach((file, fi) => {
+          files.push({ gi, fi, src: file.src, name: file.name, docId: file.docId || '', kind: file.kind || '', size: Number(file.size) || 0 });
+        });
+      });
+      const state = await uploadTelegramFiles(port, uploadId, files, total);
+      if (state.errors.length) {
+        await port.request({ cmd: 'abort', uploadId }, 10000);
+        throw new Error('有媒体没有读取成功：' + state.errors.slice(0, 2).join('；'));
+      }
+      const finish = await port.request({ cmd: 'finish', uploadId }, 180000);
+      if (!finish || !finish.ok) throw new Error((finish && finish.error) || '保存媒体失败');
+      return finish.job || {};
+    } finally {
+      port.close();
+    }
+  }
+
+  function telegramMessageContext(target) {
+    if (!isTelegramWeb || !target || !target.closest) return null;
+    if (target.closest('#MediaViewer, .media-viewer-whole')) return null;
+    const item = target.closest('[data-mid]');
+    if (!item) return null;
+    const bubble = item.closest('.bubble[data-mid], .message[data-mid], .Message[data-mid]');
+    return {
+      node: bubble || item,
+      mid: (bubble || item).getAttribute('data-mid') || ''
+    };
+  }
+
+  function hasMessageMedia(node) {
+    if (!node || !node.querySelector) return false;
+    if (node.querySelector('[data-doc-id], video, .media-poster, .media-gif-wrapper, .media-video-container')) return true;
+    for (const img of node.querySelectorAll('img')) {
+      const meta = String(img.className || '') + ' ' + String(img.alt || '');
+      if (TG_NOISE.test(meta)) continue;
+      if (img.closest('.avatar, .Avatar, .emoji, .Emoji, .sticker, .Sticker, .reactions, .Reactions, .peer-avatar, .PeerAvatar')) continue;
+      if (img.naturalWidth && img.naturalWidth < 120) continue;
+      if (img.closest('[data-doc-id], .attachment, .media-container, .photo, .video, .bubble, .message')) return true;
+    }
+    return false;
+  }
+
+  function telegramMessageLink(mid) {
+    const messageId = String(mid || '');
+    if (!/^\d+$/.test(messageId)) return location.href;
+    let channel = '';
+    try { channel = decodeURIComponent(location.hash.replace(/^#/, '')).split(/[/?]/)[0].replace(/^@/, ''); } catch (err) { channel = ''; }
+    if (!channel) return location.href;
+    if (/^-100\d+$/.test(channel)) return 'https://t.me/c/' + channel.slice(4) + '/' + messageId;
+    if (/^[A-Za-z0-9_]{3,}$/.test(channel)) return 'https://t.me/' + channel + '/' + messageId;
+    return location.href;
+  }
+
+  async function copyText(text) {
+    const value = String(text || '');
+    if (!value) throw new Error('没有可复制的链接');
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch (err) { /* fall through to execCommand */ }
+    const area = document.createElement('textarea');
+    area.value = value;
+    area.style.cssText = 'position:fixed;left:-9999px;top:0;';
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('复制失败，请手动复制：' + value);
+  }
+
+  let tgMenuContext = null;
+
+  function hideTelegramMenu() {
+    tgMenu.hidden = true;
+    tgMenuContext = null;
+  }
+
+  function showTelegramMenu(x, y, context) {
+    tgMenuContext = context;
+    tgMenu.hidden = false;
+    tgMenu.style.left = '0px';
+    tgMenu.style.top = '0px';
+    const rect = tgMenu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    tgMenu.style.left = left + 'px';
+    tgMenu.style.top = top + 'px';
+  }
+
+  async function downloadMessageMedia(mid) {
+    if (activeUpload) {
+      show('正在读取媒体，请稍候…');
+      return;
+    }
+    setBusy(true, '读取中…');
+    show('正在读取这条消息的媒体…');
+    try {
+      if (!(await ensureMain())) throw new Error('无法连接页面脚本，请刷新 web.telegram.org 后重试');
+      const result = await requestMidCandidates(mid);
+      const groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
+      if (!groups.length) throw new Error('这条消息里没有找到可导入的图片或视频');
+      const total = groups.reduce((sum, group) => sum + group.files.length, 0);
+      if (total > 40) throw new Error('这条消息包含 ' + total + ' 个媒体，超过一次 40 个的限制');
+      show('正在导入 ' + total + ' 个媒体…');
+      const job = await uploadTelegramGroups(groups, true, '');
+      show('已导入 ' + (job.imported || total) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+      setTimeout(hide, 9000);
+    } catch (err) {
+      show(err.message || '导入失败', true);
+    } finally {
+      setBusy(false, detectLabel());
+    }
+  }
+
+  async function copyMessageMedia(mid) {
+    try {
+      const link = telegramMessageLink(mid);
+      if (!link || link === location.href) throw new Error('无法识别这条消息的频道链接');
+      await copyText(link);
+      show('已复制消息链接：\n' + link + '\nTelegram 的媒体直链只在当前登录的浏览器里有效，下载请用「下载这条消息的媒体」。');
+      setTimeout(hide, 9000);
+    } catch (err) {
+      show(err.message || '复制失败', true);
+    }
+  }
+
+  async function downloadViewerMedia() {
+    if (activeUpload) {
+      show('正在下载媒体，请稍候…');
+      return;
+    }
+    const bar = document.querySelector('.media-viewer-buttons');
+    if (!bar) {
+      show('没有找到查看器按钮栏', true);
+      return;
+    }
+    const nativeButton = [...bar.querySelectorAll('button, .btn-icon')].find((el) => {
+      const cls = String(el.className || '');
+      const label = String(el.getAttribute('aria-label') || '') + ' ' + String(el.getAttribute('title') || '');
+      return /download/i.test(cls) || /download/i.test(label) || Boolean(el.querySelector('.tgico-download'));
+    });
+    if (!nativeButton) {
+      show('没有找到 Telegram 的下载按钮，请在消息上右键下载', true);
+      return;
+    }
+    try {
+      // Use Telegram's own downloader, then let the existing download watcher
+      // import the finished file. This avoids re-fetching viewer blob URLs,
+      // which can be MediaSource objects and are not readable by fetch().
+      await chrome.runtime.sendMessage({ type: 'telegram-capture-start', sourceId: '', stack: true });
+      nativeButton.click();
+      show('已开始下载当前媒体，完成后会自动导入 HolyPlayer…');
+      setTimeout(hide, 9000);
+    } catch (err) {
+      show(err.message || '无法开始下载', true);
+    }
+  }
+
+  function ensureViewerButton() {
+    if (!isTelegramWeb) return;
+    const bar = document.querySelector('.media-viewer-buttons');
+    if (!bar || bar.querySelector('.hplayer-viewer-download')) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'hplayer-viewer-download';
+    button.title = '导入当前媒体到 HolyPlayer';
+    button.textContent = 'H';
+    button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;margin:0 5px;padding:0 9px;border:0;border-radius:8px;background:linear-gradient(135deg,#6f86ff,#8f6bff);color:#fff;font:700 12px/1 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25);';
+    button.addEventListener('pointerdown', (event) => event.stopPropagation());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      downloadViewerMedia();
+    });
+    bar.insertBefore(button, bar.firstChild);
   }
 
   async function startDownloadCapture(sourceId) {
@@ -787,37 +1083,9 @@
         return;
       }
       const pickedTotal = picked.reduce((sum, group) => sum + group.files.length, 0);
-      const metaGroups = picked.map((group) => ({
-        title: group.title,
-        kind: 'telegram',
-        pageUrl: location.href,
-        files: group.files.map((file) => ({ name: file.name, type: file.type, size: 0 }))
-      }));
-      const port = connectUpload();
-      try {
-        const begin = await port.request({ cmd: 'begin', groups: metaGroups, stack: stack !== false, sourceId }, 20000);
-        if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'HolyPlayer 没有开始上传任务');
-        const uploadId = begin.uploadId;
-        show('正在读取 ' + pickedTotal + ' 个媒体…');
-        const files = [];
-        picked.forEach((group, gi) => {
-          group.files.forEach((file, fi) => {
-            files.push({ gi, fi, src: file.src, name: file.name, docId: file.docId || '', kind: file.kind || '' });
-          });
-        });
-        const state = await uploadTelegramFiles(port, uploadId, files, pickedTotal);
-        if (state.errors.length) {
-          await port.request({ cmd: 'abort', uploadId }, 10000);
-          throw new Error('有媒体没有读取成功：' + state.errors.slice(0, 2).join('；'));
-        }
-        const finish = await port.request({ cmd: 'finish', uploadId }, 180000);
-        if (!finish || !finish.ok) throw new Error((finish && finish.error) || '保存媒体失败');
-        const job = finish.job || {};
-        show('已导入 ' + (job.imported || pickedTotal) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续，按 U 打开「从链接导入」可查看进度。');
-        setTimeout(hide, 9000);
-      } finally {
-        port.close();
-      }
+      const job = await uploadTelegramGroups(picked, stack, sourceId);
+      show('已导入 ' + (job.imported || pickedTotal) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续，按 U 打开「从链接导入」可查看进度。');
+      setTimeout(hide, 9000);
     } catch (err) {
       show(err.message || '收集失败', true);
       throw err;
@@ -840,7 +1108,7 @@
       entry.handler(data);
       return;
     }
-    if (data.type === 'candidates') {
+    if (data.type === 'candidates' || data.type === 'doc-resolved') {
       pending.delete(data.requestId);
       entry.resolve(data.result);
     } else if (data.type === 'error') {
@@ -902,6 +1170,7 @@
   function syncGrabRoot() {
     const parent = visibleViewerHost() || document.documentElement;
     if (root.parentElement !== parent) parent.appendChild(root);
+    ensureViewerButton();
   }
 
   let syncRootTimer = 0;
@@ -914,6 +1183,7 @@
   }
 
   syncGrabRoot();
+  if (isTelegramWeb) setInterval(ensureViewerButton, 1200);
   // Telegram mutates its DOM constantly (messages, animations). Observing the
   // whole tree made the extension feel laggy, so only re-check after a user
   // action that can open or close the media viewer.

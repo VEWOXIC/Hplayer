@@ -106,14 +106,155 @@
     return holder ? holder.getAttribute('data-doc-id') || '' : '';
   }
 
+  function isVideoDocHost(holder) {
+    if (!holder || !holder.querySelector) return false;
+    if (holder.querySelector('video, .media-poster, .video-time, .media-gif-wrapper, .media-video-container')) return true;
+    const bubble = holder.closest('.bubble, .message, .Message');
+    return Boolean(bubble && bubble.classList.contains('video'));
+  }
+
   function isVideoPoster(img, videoParents) {
     const parent = img.parentElement;
     if (parent && videoParents.has(parent)) return true;
+    if (img.classList.contains('media-poster')) return true;
     const docHost = img.closest('[data-doc-id]');
-    if (docHost && docHost.querySelector('video, .video-thumb')) return true;
+    if (docHost && isVideoDocHost(docHost)) return true;
     const holder = img.closest('.VideoPlayer, .video-player, .ckin__player');
     const video = holder ? holder.querySelector('video') : null;
     return Boolean(video && (video.currentSrc || video.src));
+  }
+
+  function appMessages() {
+    const managers = window.rootScope && window.rootScope.managers;
+    const api = managers && managers.appMessagesManager;
+    if (!api || typeof api.getMessageByPeer !== 'function') {
+      throw new Error('Telegram 消息接口尚未就绪，请刷新页面后重试');
+    }
+    return api;
+  }
+
+  function peerOf(node) {
+    const holder = node && node.closest ? node.closest('[data-peer-id]') : null;
+    return holder ? holder.getAttribute('data-peer-id') || '' : '';
+  }
+
+  function messageIdOf(node) {
+    const holder = node && node.closest ? node.closest('[data-mid]') : null;
+    return holder ? holder.getAttribute('data-mid') || '' : '';
+  }
+
+  function largestPhotoSize(photo) {
+    const sizes = ((photo && photo.sizes) || []).filter((size) => size && (size.size || size.w));
+    sizes.sort((a, b) => (Number(a.size) || 0) - (Number(b.size) || 0));
+    return sizes[sizes.length - 1] || null;
+  }
+
+  function documentName(doc, fallback) {
+    const attrs = (doc && doc.attributes) || [];
+    const named = attrs.find((attr) => attr && attr._ === 'documentAttributeFilename' && attr.file_name);
+    return String((named && named.file_name) || (doc && (doc.file_name || doc.fileName)) || fallback || 'telegram-media');
+  }
+
+  function mediaExtFromName(name, mime, kind) {
+    const match = String(name || '').match(/\.([A-Za-z0-9]{2,5})$/);
+    if (match) return '.' + match[1].toLowerCase();
+    if (kind === 'video') return '.mp4';
+    if (/gif/i.test(mime || '')) return '.gif';
+    if (/png/i.test(mime || '')) return '.png';
+    if (/webp/i.test(mime || '')) return '.webp';
+    return '.jpg';
+  }
+
+  async function mediaItemsForMessage(msg, node) {
+    const media = msg && msg.media;
+    if (!media) return [];
+    const downloader = window.appDownloadManager;
+    if (!downloader || typeof downloader.downloadMediaURL !== 'function') {
+      throw new Error('Telegram 下载器尚未就绪，请刷新页面后重试');
+    }
+    if (media._ === 'messageMediaDocument' && media.document) {
+      const doc = media.document;
+      const attrs = doc.attributes || [];
+      const videoAttr = attrs.find((attr) => attr && attr._ === 'documentAttributeVideo');
+      const animated = attrs.find((attr) => attr && attr._ === 'documentAttributeAnimated');
+      const mime = String(doc.mime_type || doc.mimeType || '');
+      const isVideo = Boolean(videoAttr) || /^video\//i.test(mime) || Boolean(animated);
+      const isImage = /^image\//i.test(mime) && !isVideo;
+      if (!isVideo && !isImage) return [];
+      const name = documentName(doc, 'video-' + (msg.id || '') + '.mp4');
+      let url = '';
+      try {
+        url = await downloader.downloadMediaURL({ media: doc });
+      } catch (err) {
+        throw new Error('Telegram 没有返回媒体地址：' + (err.message || err));
+      }
+      if (!url) return [];
+      const kind = isVideo ? 'video' : 'image';
+      const ext = mediaExtFromName(name, mime, kind);
+      return [{
+        src: String(url),
+        kind,
+        ext,
+        docId: String(doc.id || ''),
+        name,
+        mime: mime || mediaType(kind, ext),
+        size: Number(doc.size) || 0,
+        poster: ''
+      }];
+    }
+    if (media._ === 'messageMediaPhoto' && media.photo) {
+      const big = largestPhotoSize(media.photo);
+      let url = '';
+      try {
+        url = await downloader.downloadMediaURL({ media: media.photo, thumb: big });
+      } catch (err) {
+        try {
+          url = await downloader.downloadMediaURL({ media: media.photo });
+        } catch (retryErr) {
+          throw new Error('Telegram 没有返回图片地址：' + (retryErr.message || retryErr));
+        }
+      }
+      if (!url) return [];
+      const name = 'photo-' + (msg.id || Date.now()) + '.jpg';
+      return [{
+        src: String(url),
+        kind: 'image',
+        ext: '.jpg',
+        docId: '',
+        name,
+        mime: 'image/jpeg',
+        size: big && big.size ? Number(big.size) : 0,
+        poster: ''
+      }];
+    }
+    return [];
+  }
+
+  async function collectMessageFiles(mid, node) {
+    const api = appMessages();
+    const root = node || findMessageNode(mid);
+    if (!root) throw new Error('没有找到这条消息，请滚动到它显示出来再试');
+    const peerId = peerOf(root);
+    const items = [];
+    const album = Array.from(root.querySelectorAll('.album-item[data-mid]')).filter((item) => {
+      const id = item.getAttribute('data-mid');
+      return id && (!isVisible || isVisible(item));
+    });
+    if (album.length) {
+      for (const item of album) {
+        if (items.length >= MAX_FILES) break;
+        const itemMid = item.getAttribute('data-mid');
+        const itemPeer = item.getAttribute('data-peer-id') || peerId;
+        try {
+          const msg = await api.getMessageByPeer(Number(itemPeer), Number(itemMid));
+          items.push(...(await mediaItemsForMessage(msg, item)));
+        } catch (err) { /* one broken album item must not drop the rest */ }
+      }
+    } else {
+      const msg = await api.getMessageByPeer(Number(peerId), Number(mid || messageIdOf(root)));
+      items.push(...(await mediaItemsForMessage(msg, root)));
+    }
+    return items.slice(0, MAX_FILES);
   }
 
   function collectFrom(root, requireVisible, seen, kindHint) {
@@ -145,10 +286,13 @@
       const docId = holder.getAttribute('data-doc-id');
       if (!docId || docIds.has(docId)) continue;
       if (requireVisible && !isVisible(holder)) continue;
+      // Web K always puts the document id on the video wrapper, but the
+      // <video> element itself is created lazily. A video message can therefore
+      // show only its .media-poster cover at first; treating that cover as an
+      // image was the reason mp4 messages were imported as jpg files.
+      if (!isVideoDocHost(holder)) continue;
       const video = holder.querySelector('video');
-      const thumb = holder.querySelector('.video-thumb');
-      if (!video && !thumb) continue;
-      const cover = holder.querySelector('.video-thumb img, img');
+      const cover = holder.querySelector('.media-poster, img');
       const poster = cover && !isNoise(cover) ? (cover.currentSrc || cover.src || cover.getAttribute('src') || '') : '';
       push('', 'video', video ? video.videoWidth : 0, video ? video.videoHeight : 0, poster, docId);
       docIds.add(docId);
@@ -184,7 +328,7 @@
       if (requireVisible && !isVisible(img)) continue;
       if (isNoise(img)) continue;
       const docId = videoDocId(img);
-      if (docId && (docIds.has(docId) || img.closest('[data-doc-id]').querySelector('video, .video-thumb'))) continue;
+      if (docId && (docIds.has(docId) || isVideoDocHost(img.closest('[data-doc-id]')))) continue;
       if (isVideoPoster(img, videoParents)) continue;
       if (img.naturalWidth && img.naturalWidth < 120) continue;
       const src = img.currentSrc || img.src;
@@ -240,16 +384,83 @@
     }
   }
 
-  function collectCandidates() {
-    const result = collectCandidatesRaw();
-    dropDuplicatePosters(result.groups || []);
+  const docCache = new Map();
+
+  async function resolveDoc(docId) {
+    const id = String(docId || '').trim();
+    if (!id) throw new Error('缺少 Telegram 文档 id');
+    if (docCache.has(id)) return docCache.get(id);
+    const scope = window.rootScope;
+    const docs = scope && scope.managers && scope.managers.appDocsManager;
+    if (!docs) throw new Error('Telegram 文档管理器尚未就绪，请刷新页面后重试');
+    let doc = null;
+    try { doc = docs.getDocById(id); } catch (err) { doc = null; }
+    if (!doc && typeof docs.getDoc === 'function') doc = docs.getDoc(id);
+    if (!doc) throw new Error('Telegram 还没有缓存这个媒体，请先点开它再试');
+    const downloader = window.appDownloadManager;
+    if (!downloader || typeof downloader.downloadMediaURL !== 'function') {
+      throw new Error('Telegram 下载器尚未就绪，请刷新页面后重试');
+    }
+    const url = await downloader.downloadMediaURL({ media: doc });
+    if (!url) throw new Error('Telegram 没有返回媒体地址');
+    const result = {
+      url: String(url),
+      name: String(doc.file_name || doc.fileName || ''),
+      mime: String(doc.mime_type || doc.mimeType || ''),
+      size: Number(doc.size) || 0
+    };
+    docCache.set(id, result);
     return result;
   }
 
-  function collectCandidatesRaw() {
+  function findMessageNode(mid) {
+    const wanted = String(mid || '');
+    if (!wanted) return null;
+    for (const node of document.querySelectorAll('[data-mid]')) {
+      if (node.getAttribute('data-mid') !== wanted || !isVisible(node)) continue;
+      const bubble = node.closest('.bubble[data-mid], .message[data-mid], .Message[data-mid]');
+      return bubble || node;
+    }
+    return null;
+  }
+
+  async function collectMessage(mid) {
+    const node = findMessageNode(mid);
+    if (!node) throw new Error('没有找到这条消息，请滚动到它显示出来再试');
+    const chat = chatTitle();
+    const messageMid = node.getAttribute('data-mid') || String(mid || '');
+    const items = await collectMessageFiles(messageMid, node);
+    const groups = [];
+    if (items.length) {
+      groups.push({
+        title: chat + ' · ' + messageMid + ' · 单条消息',
+        mid: messageMid,
+        files: items.map((item, index) => Object.assign(item, { name: nameFor(chat, messageMid, index, item.ext) }))
+      });
+    }
+    dropDuplicatePosters(groups);
+    return { chat, viewer: false, groups };
+  }
+
+  async function collectCandidates() {
     const chat = chatTitle();
     const seen = new Set();
     const groups = [];
+    const take = (items, mid) => {
+      const fresh = [];
+      for (const item of items || []) {
+        const key = item.docId ? 'doc:' + item.docId : item.src;
+        if (!key || seen.has(key) || seen.size >= MAX_FILES) continue;
+        seen.add(key);
+        fresh.push(item);
+      }
+      if (!fresh.length) return;
+      groups.push({
+        title: chat + ' · ' + mid,
+        mid,
+        files: fresh.map((item, index) => Object.assign(item, { name: nameFor(chat, mid, index, item.ext) }))
+      });
+    };
     const viewer = findViewer();
     if (viewer) {
       const items = collectFrom(viewer, true, seen);
@@ -265,44 +476,33 @@
     }
     const messages = recentMessages();
     for (const message of messages) {
-      const items = collectFrom(message.node, false, seen);
-      if (!items.length) continue;
-      groups.push({
-        title: chat + ' · ' + message.mid,
-        mid: message.mid,
-        files: items.map((item, index) => Object.assign(item, { name: nameFor(chat, message.mid, index, item.ext) }))
-      });
       if (groups.length >= MAX_MESSAGES || seen.size >= MAX_FILES) break;
+      try {
+        const items = await collectMessageFiles(message.mid, message.node);
+        take(items, message.mid);
+      } catch (err) { /* keep scanning the other visible messages */ }
     }
     if (groups.length) return { chat, viewer: false, groups };
     const bubbles = fallbackBubbles();
-    bubbles.forEach((node, index) => {
-      if (seen.size >= MAX_FILES || groups.length >= MAX_MESSAGES) return;
+    for (let index = 0; index < bubbles.length; index += 1) {
+      if (seen.size >= MAX_FILES || groups.length >= MAX_MESSAGES) break;
+      const node = bubbles[index];
       const items = collectFrom(node, false, seen);
-      if (!items.length) return;
+      if (!items.length) continue;
       const rawMid = node.getAttribute('data-mid') || (node.closest('[data-mid]') ? node.closest('[data-mid]').getAttribute('data-mid') : '');
-      const mid = rawMid || ('msg' + (index + 1));
-      groups.push({
-        title: chat + ' · ' + mid,
-        mid,
-        files: items.map((item, itemIndex) => Object.assign(item, { name: nameFor(chat, mid, itemIndex, item.ext) }))
-      });
-    });
+      take(items, rawMid || ('msg' + (index + 1)));
+    }
     if (!groups.length) {
       const areas = Array.from(document.querySelectorAll('.chat-container, #column-center, .bubbles, .chat, .Chat'));
       areas.push(document.body);
       for (const area of areas) {
         const items = collectFrom(area, true, seen);
         if (!items.length) continue;
-        const mid = 'current';
-        groups.push({
-          title: chat + ' · 当前画面',
-          mid,
-          files: items.map((item, index) => Object.assign(item, { name: nameFor(chat, mid, index, item.ext) }))
-        });
+        take(items, 'current');
         break;
       }
     }
+    dropDuplicatePosters(groups);
     return { chat, viewer: false, groups };
   }
 
@@ -334,6 +534,30 @@
     });
   }
 
+  const RANGE_SIZE = 8 * 1024 * 1024;
+
+  async function fetchMediaRange(url, start, end) {
+    let lastErr = null;
+    // Range is forbidden on blob:/data: URLs; browsers reject the whole fetch.
+    // Those URLs already hand back the complete file, so read them in one go.
+    const ranged = /^https?:/i.test(String(url || ''));
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch(url, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: ranged ? { Range: 'bytes=' + start + '-' + end } : undefined
+        });
+        return res;
+      } catch (err) {
+        lastErr = err;
+        // Telegram sometimes swaps blob URLs while the viewer is still animating.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    }
+    throw lastErr || new Error('无法读取媒体');
+  }
+
   async function streamFiles(requestId, files) {
     busy = true;
     try {
@@ -341,36 +565,34 @@
         if (cancelled.has(requestId)) throw new Error('已取消');
         const gi = item.gi;
         const fi = item.fi;
+        // Telegram's /stream endpoint stops a plain response at 512 KB. Ask for
+        // explicit byte ranges and keep going until the document's real size is
+        // reached, otherwise every import silently becomes a broken 512 KB file.
+        let total = Number(item.size) || 0;
         send('file-start', { requestId, gi, fi, name: item.name });
-        let res;
-        try {
-          res = await fetch(item.src, { credentials: 'include', cache: 'force-cache' });
-        } catch (err) {
-          // Telegram sometimes swaps blob URLs while the viewer is still animating.
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          try {
-            res = await fetch(item.src, { credentials: 'include', cache: 'force-cache' });
-          } catch (retryErr) {
-            send('file-error', { requestId, gi, fi, error: '无法读取媒体：' + (retryErr.message || retryErr) });
-            continue;
-          }
-        }
-        if (!res.ok) {
-          send('file-error', { requestId, gi, fi, error: '读取媒体失败：HTTP ' + res.status });
-          continue;
-        }
-        const type = String(res.headers.get('content-type') || '');
-        if (/^text\/html/i.test(type)) {
-          send('file-error', { requestId, gi, fi, error: '媒体地址返回了网页，可能登录已过期' });
-          continue;
-        }
         let offset = 0;
+        let type = '';
         try {
-          const reader = res.body.getReader();
           for (;;) {
-            const step = await reader.read();
-            if (step.done) break;
-            const value = step.value;
+            if (cancelled.has(requestId)) throw new Error('已取消');
+            const end = total > 0 ? Math.min(offset + RANGE_SIZE, total) - 1 : offset + RANGE_SIZE - 1;
+            const res = await fetchMediaRange(item.src, offset, end);
+            if (!res.ok) {
+              throw new Error('读取媒体失败：HTTP ' + res.status);
+            }
+            const contentType = String(res.headers.get('content-type') || '');
+            if (!type) type = contentType;
+            if (/^text\/html/i.test(contentType)) {
+              throw new Error('媒体地址返回了网页，可能登录已过期');
+            }
+            if (offset > 0 && res.status === 200) {
+              throw new Error('Telegram 没有按字节范围返回媒体，请更新页面后重试');
+            }
+            const value = new Uint8Array(await res.arrayBuffer());
+            if (!value.length) break;
+            const range = String(res.headers.get('content-range') || '');
+            const rangeTotal = range.match(/\/(\d+)$/);
+            if (!total && rangeTotal) total = Number(rangeTotal[1]) || 0;
             for (let p = 0; p < value.length; p += CHUNK_SIZE) {
               if (cancelled.has(requestId)) throw new Error('已取消');
               const slice = value.subarray(p, Math.min(p + CHUNK_SIZE, value.length));
@@ -379,6 +601,8 @@
               await waitAck(key, 60000);
               offset += slice.length;
             }
+            if (total > 0 && offset >= total) break;
+            if (!total) break;
           }
         } catch (err) {
           send('file-error', { requestId, gi, fi, error: '读取中断：' + (err.message || err) });
@@ -404,11 +628,27 @@
       return;
     }
     if (data.type === 'collect') {
-      try {
-        send('candidates', { requestId: data.requestId, result: collectCandidates() });
-      } catch (err) {
+      collectCandidates().then((result) => {
+        send('candidates', { requestId: data.requestId, result });
+      }).catch((err) => {
         send('error', { requestId: data.requestId, error: err.message || '读取页面媒体失败' });
-      }
+      });
+      return;
+    }
+    if (data.type === 'collect-mid') {
+      collectMessage(data.mid).then((result) => {
+        send('candidates', { requestId: data.requestId, result });
+      }).catch((err) => {
+        send('error', { requestId: data.requestId, error: err.message || '读取这条消息失败' });
+      });
+      return;
+    }
+    if (data.type === 'resolve-doc') {
+      resolveDoc(data.docId).then((result) => {
+        send('doc-resolved', { requestId: data.requestId, result });
+      }).catch((err) => {
+        send('error', { requestId: data.requestId, error: err.message || 'Telegram 下载失败' });
+      });
       return;
     }
     if (data.type === 'stream') {
