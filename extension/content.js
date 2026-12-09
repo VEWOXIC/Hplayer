@@ -446,12 +446,17 @@
     if (!isTelegramWeb) return;
     const context = telegramMessageContext(event.target);
     if (!context || !context.mid || !hasMessageMedia(context.node)) return;
+    lastTelegramMid = context.mid;
     event.preventDefault();
     event.stopPropagation();
     showTelegramMenu(event.clientX, event.clientY, context);
   }, true);
 
   document.addEventListener('pointerdown', (event) => {
+    if (isTelegramWeb && event.target && event.target.closest) {
+      const msgNode = event.target.closest('[data-mid]');
+      if (msgNode) lastTelegramMid = msgNode.getAttribute('data-mid') || lastTelegramMid;
+    }
     if (tgMenu.hidden) return;
     const path = event.composedPath ? event.composedPath() : [];
     // Clicks inside the shadow UI are retargeted to the host when observed
@@ -603,7 +608,7 @@
     };
   }
 
-  function requestMidCandidates(mid, timeout = 30000) {
+  function requestMidCandidates(mid, timeout = 30000, single = false) {
     return new Promise((resolve, reject) => {
       const requestId = 'mid_' + Math.random().toString(36).slice(2);
       const timer = setTimeout(() => {
@@ -620,7 +625,7 @@
           reject(err);
         }
       });
-      postMain('collect-mid', { requestId, mid });
+      postMain('collect-mid', { requestId, mid, single: Boolean(single) });
     });
   }
 
@@ -884,6 +889,7 @@
   }
 
   let tgMenuContext = null;
+  let lastTelegramMid = '';
 
   function hideTelegramMenu() {
     tgMenu.hidden = true;
@@ -941,33 +947,46 @@
 
   async function downloadViewerMedia() {
     if (activeUpload) {
-      show('正在下载媒体，请稍候…');
+      show('正在读取媒体，请稍候…');
       return;
     }
-    const bar = document.querySelector('.media-viewer-buttons');
-    if (!bar) {
-      show('没有找到查看器按钮栏', true);
-      return;
-    }
-    const nativeButton = [...bar.querySelectorAll('button, .btn-icon')].find((el) => {
-      const cls = String(el.className || '');
-      const label = String(el.getAttribute('aria-label') || '') + ' ' + String(el.getAttribute('title') || '');
-      return /download/i.test(cls) || /download/i.test(label) || Boolean(el.querySelector('.tgico-download'));
-    });
-    if (!nativeButton) {
-      show('没有找到 Telegram 的下载按钮，请在消息上右键下载', true);
-      return;
-    }
+    setBusy(true, '读取中…');
+    show('正在读取当前查看器里的媒体…');
     try {
-      // Use Telegram's own downloader, then let the existing download watcher
-      // import the finished file. This avoids re-fetching viewer blob URLs,
-      // which can be MediaSource objects and are not readable by fetch().
-      await chrome.runtime.sendMessage({ type: 'telegram-capture-start', sourceId: '', stack: true });
-      nativeButton.click();
-      show('已开始下载当前媒体，完成后会自动导入 HolyPlayer…');
+      if (!(await ensureMain())) throw new Error('无法连接页面脚本，请刷新 web.telegram.org 后重试');
+      let result = null;
+      if (lastTelegramMid) {
+        try { result = await requestMidCandidates(lastTelegramMid, 30000, true); } catch (err) { result = null; }
+      }
+      if (!result || !result.groups || !result.groups.length) result = await requestCandidates();
+      const groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
+      if (!groups.length) throw new Error('当前查看器里没有找到可导入的媒体');
+      const total = groups.reduce((sum, group) => sum + group.files.length, 0);
+      if (total > 40) throw new Error('当前查看器包含 ' + total + ' 个媒体，超过一次 40 个的限制');
+      // Keep a unique name so a stale/truncated file with the same name can never
+      // hide the new bytes. Content dedupe still runs on the server.
+      const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+      let seq = 0;
+      groups.forEach((group) => group.files.forEach((file) => {
+        seq += 1;
+        file.name = 'telegram-viewer-' + stamp + '-' + seq + (file.ext || '.mp4');
+      }));
+      show('正在导入 ' + total + ' 个媒体…');
+      const job = await uploadTelegramGroups(groups, true, '');
+      const imported = Number(job && job.imported) || 0;
+      const skipped = Number(job && job.skipped) || 0;
+      if (imported > 0) {
+        show('已导入 ' + imported + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+      } else if (skipped > 0) {
+        show('这条媒体已经在库里，跳过了 ' + skipped + ' 个重复文件。');
+      } else {
+        show('没有写入新文件，请查看任务日志。', true);
+      }
       setTimeout(hide, 9000);
     } catch (err) {
-      show(err.message || '无法开始下载', true);
+      show(err.message || '导入失败', true);
+    } finally {
+      setBusy(false, detectLabel());
     }
   }
 

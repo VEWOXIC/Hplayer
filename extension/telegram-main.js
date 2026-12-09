@@ -230,7 +230,7 @@
     return [];
   }
 
-  async function collectMessageFiles(mid, node) {
+  async function collectMessageFiles(mid, node, single) {
     const api = appMessages();
     const root = node || findMessageNode(mid);
     if (!root) throw new Error('没有找到这条消息，请滚动到它显示出来再试');
@@ -240,7 +240,7 @@
       const id = item.getAttribute('data-mid');
       return id && (!isVisible || isVisible(item));
     });
-    if (album.length) {
+    if (album.length && !single) {
       for (const item of album) {
         if (items.length >= MAX_FILES) break;
         const itemMid = item.getAttribute('data-mid');
@@ -424,12 +424,12 @@
     return null;
   }
 
-  async function collectMessage(mid) {
+  async function collectMessage(mid, single) {
     const node = findMessageNode(mid);
     if (!node) throw new Error('没有找到这条消息，请滚动到它显示出来再试');
     const chat = chatTitle();
     const messageMid = node.getAttribute('data-mid') || String(mid || '');
-    const items = await collectMessageFiles(messageMid, node);
+    const items = await collectMessageFiles(messageMid, node, single);
     const groups = [];
     if (items.length) {
       groups.push({
@@ -440,6 +440,24 @@
     }
     dropDuplicatePosters(groups);
     return { chat, viewer: false, groups };
+  }
+
+  function collectViewerMedia() {
+    const video = document.querySelector('video.ckin__video, .media-viewer-whole video, .media-viewer video, video');
+    if (video) {
+      const src = video.currentSrc || video.src || (video.querySelector('source') && video.querySelector('source').src) || '';
+      if (src) {
+        return [{ src, kind: 'video', ext: '.mp4', name: 'telegram-viewer.mp4', mime: 'video/mp4', size: 0, poster: '' }];
+      }
+    }
+    const img = document.querySelector('.media-viewer-whole img, .media-viewer img, img.media-photo');
+    if (img) {
+      const src = img.currentSrc || img.src || '';
+      if (src) {
+        return [{ src, kind: 'image', ext: '.jpg', name: 'telegram-viewer.jpg', mime: 'image/jpeg', size: 0, poster: '' }];
+      }
+    }
+    return [];
   }
 
   async function collectCandidates() {
@@ -463,7 +481,7 @@
     };
     const viewer = findViewer();
     if (viewer) {
-      const items = collectFrom(viewer, true, seen);
+      const items = collectViewerMedia();
       if (items.length) {
         const mid = activeMid() || midFor(viewer);
         groups.push({
@@ -636,7 +654,7 @@
       return;
     }
     if (data.type === 'collect-mid') {
-      collectMessage(data.mid).then((result) => {
+      collectMessage(data.mid, Boolean(data.single)).then((result) => {
         send('candidates', { requestId: data.requestId, result });
       }).catch((err) => {
         send('error', { requestId: data.requestId, error: err.message || '读取这条消息失败' });
