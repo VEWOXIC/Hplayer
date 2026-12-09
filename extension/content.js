@@ -444,6 +444,9 @@
 
   document.addEventListener('contextmenu', (event) => {
     if (!isTelegramWeb) return;
+    // Keep Telegram's native context menu for a plain right-click. Only take
+    // over when the user holds Ctrl (or Cmd on macOS) so both menus coexist.
+    if (!(event.ctrlKey || event.metaKey)) return;
     const context = telegramMessageContext(event.target);
     if (!context || !context.mid || !hasMessageMedia(context.node)) return;
     lastTelegramMid = context.mid;
