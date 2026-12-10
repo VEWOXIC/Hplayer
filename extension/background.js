@@ -570,7 +570,8 @@ chrome.runtime.onConnect.addListener((port) => {
     }
     let task;
     const tabId = port.sender && port.sender.tab ? port.sender.tab.id : 0;
-    if (message.cmd === 'begin') task = beginTelegramUpload(message);
+    if (message.cmd === 'ping') task = Promise.resolve({ ok: true });
+    else if (message.cmd === 'begin') task = beginTelegramUpload(message);
     else if (message.cmd === 'chunk') task = sendTelegramChunk(message);
     else if (message.cmd === 'fetch') task = fetchTelegramMedia(message);
     else if (message.cmd === 'resolve-doc') task = resolveTelegramDoc(tabId, message.docId);

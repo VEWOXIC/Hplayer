@@ -139,6 +139,15 @@
     return holder ? holder.getAttribute('data-peer-id') || '' : '';
   }
 
+  // The message list is virtualized: opening the viewer can unmount the
+  // message node that was just clicked, so findMessageNode() fails even though
+  // we still have its mid. Ask Telegram for the message directly instead.
+  function currentPeerId() {
+    const chat = window.appImManager && window.appImManager.chat;
+    const id = chat && chat.peerId;
+    return id === undefined || id === null ? '' : String(id);
+  }
+
   function messageIdOf(node) {
     const holder = node && node.closest ? node.closest('[data-mid]') : null;
     return holder ? holder.getAttribute('data-mid') || '' : '';
@@ -239,10 +248,10 @@
       const id = item.getAttribute('data-mid');
       return id && (!isVisible || isVisible(item));
     });
-    if (album.length) {
-      // A right-click on the album bubble used to pass single=true and then
-      // skip this loop, so only the first item was downloaded. Expand all
-      // album entries regardless of where the user right-clicked.
+    if (album.length && !single) {
+      // Only expand a whole album for an explicit "this message" action.
+      // The viewer H button passes single=true and must yield exactly the
+      // message that was clicked, otherwise it imports the entire album.
       for (const item of album) {
         if (items.length >= MAX_FILES) break;
         const itemMid = item.getAttribute('data-mid');
@@ -487,15 +496,50 @@
     if (!wanted) return null;
     for (const node of document.querySelectorAll('[data-mid]')) {
       if (node.getAttribute('data-mid') !== wanted || !isVisible(node)) continue;
+      // Album members carry their own data-mid and are nested inside the album
+      // bubble, whose data-mid is the first member. Climbing to the bubble here
+      // made H resolve the first album item instead of the clicked one.
+      if (node.classList && node.classList.contains('album-item')) return node;
       const bubble = node.closest('.bubble[data-mid], .message[data-mid], .Message[data-mid]');
       return bubble || node;
     }
     return null;
   }
 
+  async function collectMessageById(mid) {
+    const api = appMessages();
+    const peerId = currentPeerId();
+    if (!peerId) throw new Error('无法确定当前频道，请刷新页面后重试');
+    const chat = chatTitle();
+    const messageMid = String(mid || '');
+    // Right after the viewer opens, Telegram may resolve a grouped album to its
+    // first message instead of the clicked member. Retry until the store returns
+    // the exact mid we asked for, otherwise H imports the album cover item.
+    let msg = null;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      msg = await api.getMessageByPeer(Number(peerId), Number(messageMid));
+      if (!msg || String(msg.mid) === messageMid) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    if (!msg) throw new Error('没有找到这条消息，请滚动到它显示出来再试');
+    const items = await mediaItemsForMessage(msg, null);
+    const groups = [];
+    if (items.length) {
+      groups.push({
+        title: chat + ' · ' + messageMid + ' · 单条消息',
+        mid: messageMid,
+        files: items.map((item, index) => Object.assign(item, { name: nameFor(chat, messageMid, index, item.ext) }))
+      });
+    }
+    dropDuplicatePosters(groups);
+    return { chat, viewer: false, groups };
+  }
+
   async function collectMessage(mid, single) {
     const node = findMessageNode(mid);
-    if (!node) throw new Error('没有找到这条消息，请滚动到它显示出来再试');
+    // The virtualized message list can unmount the clicked message as soon as
+    // the viewer opens. Fall back to Telegram's own message store by peer/mid.
+    if (!node) return collectMessageById(mid);
     const chat = chatTitle();
     const messageMid = node.getAttribute('data-mid') || String(mid || '');
     const items = await collectMessageFiles(messageMid, node, single);
@@ -511,8 +555,70 @@
     return { chat, viewer: false, groups };
   }
 
+  function viewerVideo(viewer) {
+    const selectors = 'video.ckin__video, .media-viewer-whole video, .media-viewer video, video';
+    const scoped = viewer && viewer.querySelector ? viewer.querySelector(selectors) : null;
+    return scoped || document.querySelector(selectors);
+  }
+
+  function viewerDocId(viewer) {
+    if (!viewer || !viewer.querySelector) return '';
+    const node = viewer.querySelector('[data-doc-id]');
+    return node ? node.getAttribute('data-doc-id') || '' : '';
+  }
+
+  function viewerImage(viewer) {
+    if (!viewer || !viewer.querySelector) return null;
+    return viewer.querySelector('.media-viewer-whole img, .media-viewer img, img.media-photo');
+  }
+
+  async function viewerVideoFromDocId(docId) {
+    const id = String(docId || '').trim();
+    if (!id) return null;
+    try {
+      const doc = await docObjectForId(id);
+      const items = await mediaItemsForMessage({
+        media: { _: 'messageMediaDocument', document: doc }
+      }, null);
+      return items.find((item) => item.kind === 'video') || null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  async function waitForViewerVideo(viewer, timeout) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      const video = viewerVideo(viewer);
+      const src = video && (video.currentSrc || video.src ||
+        (video.querySelector('source') && video.querySelector('source').src));
+      if (src) return video;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return null;
+  }
+
   async function collectViewerMedia(viewer) {
-    const video = document.querySelector('video.ckin__video, .media-viewer-whole video, .media-viewer video, video');
+    // The document id is present on the video host before the <video> element
+    // finishes mounting. Resolve it first so a fast H click can never fall
+    // through to the poster <img> and import a 148x320 JPEG instead of the mp4.
+    const directDocId = viewerDocId(viewer);
+    if (directDocId) {
+      const docVideo = await viewerVideoFromDocId(directDocId);
+      if (docVideo) return [docVideo];
+    }
+
+    let video = viewerVideo(viewer);
+    if (!video) {
+      const poster = viewerImage(viewer);
+      const isPoster = Boolean(poster && (
+        poster.classList.contains('media-poster') ||
+        poster.closest('.media-poster, .ckin__player, .VideoPlayer, .video-player')
+      ));
+      if (isPoster) video = await waitForViewerVideo(viewer, 3000);
+      if (!video && isPoster) return [];
+    }
+
     if (video) {
       const holder = (video.closest && video.closest('[data-doc-id]')) ||
         (viewer && viewer.querySelector('[data-doc-id]'));
@@ -528,8 +634,18 @@
         return [{ src, kind: 'video', ext: '.mp4', name: 'telegram-viewer.mp4', mime: 'video/mp4', size: 0, poster: '' }];
       }
     }
-    const img = document.querySelector('.media-viewer-whole img, .media-viewer img, img.media-photo');
+
+    const lateDocId = viewerDocId(viewer);
+    if (lateDocId) {
+      const docVideo = await viewerVideoFromDocId(lateDocId);
+      if (docVideo) return [docVideo];
+    }
+
+    const img = viewerImage(viewer);
     if (img) {
+      // Never import a video poster as a standalone image. If this still looks
+      // like a video, fail loudly instead of silently saving a tiny cover.
+      if (isVideoPoster(img, new Set())) return [];
       const src = img.currentSrc || img.src || '';
       if (src) {
         return [{ src, kind: 'image', ext: '.jpg', name: 'telegram-viewer.jpg', mime: 'image/jpeg', size: 0, poster: '' }];
@@ -538,7 +654,7 @@
     return [];
   }
 
-  async function collectCandidates() {
+  async function collectCandidates(viewerOnly = false) {
     const chat = chatTitle();
     const seen = new Set();
     const groups = [];
@@ -570,6 +686,7 @@
         return { chat, viewer: true, groups };
       }
     }
+    if (viewerOnly) return { chat, viewer: false, groups: [] };
     const messages = recentMessages();
     for (const message of messages) {
       if (groups.length >= MAX_MESSAGES || seen.size >= MAX_FILES) break;
@@ -758,7 +875,7 @@
       return;
     }
     if (data.type === 'collect') {
-      collectCandidates().then((result) => {
+      collectCandidates(Boolean(data.viewerOnly)).then((result) => {
         send('candidates', { requestId: data.requestId, result });
       }).catch((err) => {
         send('error', { requestId: data.requestId, error: err.message || '读取页面媒体失败' });

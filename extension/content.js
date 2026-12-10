@@ -587,6 +587,13 @@
     const port = chrome.runtime.connect({ name: 'hplayer-upload' });
     const waiting = new Map();
     let seq = 0;
+    // Chrome 116+ lets an idle extension service worker die even while a port
+    // is open. Resolving a large Telegram video can take longer than that idle
+    // timeout, which used to disconnect the port and leave the server-side
+    // upload job stuck at 0 bytes forever. Ping while the port is needed.
+    const keepalive = setInterval(() => {
+      try { port.postMessage({ replyTo: 0, cmd: 'ping' }); } catch (err) { /* port closed */ }
+    }, 10000);
     port.onMessage.addListener((message) => {
       if (!message || !message.replyTo) return;
       const entry = waiting.get(message.replyTo);
@@ -595,6 +602,7 @@
       entry(message);
     });
     port.onDisconnect.addListener(() => {
+      clearInterval(keepalive);
       for (const entry of waiting.values()) entry({ ok: false, error: '与插件后台的连接断开了' });
       waiting.clear();
     });
@@ -614,6 +622,7 @@
         });
       },
       close() {
+        clearInterval(keepalive);
         try { port.disconnect(); } catch (err) { /* ignore */ }
       }
     };
@@ -691,7 +700,7 @@
     });
   }
 
-  function requestCandidates(timeout = 30000) {
+  function requestCandidates(timeout = 30000, viewerOnly = false) {
     return new Promise((resolve, reject) => {
       const requestId = 'req_' + Math.random().toString(36).slice(2);
       const timer = setTimeout(() => {
@@ -708,7 +717,7 @@
           reject(err);
         }
       });
-      postMain('collect', { requestId });
+      postMain('collect', { requestId, viewerOnly: Boolean(viewerOnly) });
     });
   }
 
@@ -997,11 +1006,14 @@
     show('正在读取当前查看器里的媒体…');
     try {
       if (!(await ensureMain())) throw new Error('无法连接页面脚本，请刷新 web.telegram.org 后重试');
-      let result = null;
-      if (lastTelegramMid) {
-        try { result = await requestMidCandidates(lastTelegramMid, 30000, true); } catch (err) { result = null; }
-      }
-      if (!result || !result.groups || !result.groups.length) result = await requestCandidates();
+      // The viewer's <video> uses a MediaSource blob URL, which cannot be
+      // fetched and has no document id in the DOM. Reuse the message that the
+      // user clicked to open this viewer instead: collect that one message
+      // (single=true) so albums still yield only the selected item.
+      const clickedMid = lastTelegramMid;
+      const result = clickedMid
+        ? await requestMidCandidates(clickedMid, 30000, true)
+        : await requestCandidates(30000, true);
       const groups = (result && result.groups ? result.groups : []).filter((group) => group.files && group.files.length);
       if (!groups.length) throw new Error('当前查看器里没有找到可导入的媒体');
       const total = groups.reduce((sum, group) => sum + group.files.length, 0);
@@ -1015,12 +1027,15 @@
         file.name = 'telegram-viewer-' + stamp + '-' + seq + (file.ext || '.mp4');
       }));
       show('正在导入 ' + total + ' 个媒体…');
-      const summary = await downloadTelegramGroups(groups, true, '');
-      const imported = Number(summary.imported) || 0;
-      const skipped = Number(summary.skipped) || 0;
-      if (summary.captured > 0) {
-        show('已交给 Telegram 下载 ' + summary.captured + ' 个媒体，完成后自动入库。\n下载期间请保持此页面打开。');
-      } else if (imported > 0) {
+      // The viewer path must not use Telegram's native downloadToDisc(): Edge
+      // reports those downloads as complete but the files are gone by the time
+      // chrome.downloads fires (exists=false), so the import queue can never
+      // pick them up. Stream the document through the existing upload channel
+      // instead, which resolves the doc to a Blob and imports it immediately.
+      const job = await uploadTelegramGroups(groups, true, '');
+      const imported = Number(job.imported) || 0;
+      const skipped = Number(job.skipped) || 0;
+      if (imported > 0) {
         show('已导入 ' + imported + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
       } else if (skipped > 0) {
         show('这条媒体已经在库里，跳过了 ' + skipped + ' 个重复文件。');
