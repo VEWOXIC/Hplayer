@@ -2625,7 +2625,7 @@ function normalizeUploadGroups(input) {
       const size = Number(file && file.size) || 0;
       if (!(size >= 0)) throw new Error('文件大小不合法');
       total += 1;
-      return { name: name.slice(0, 200), type: String((file && file.type) || ''), size, received: 0, tmpPath: '' };
+      return { name: name.slice(0, 200), type: String((file && file.type) || ''), size, received: 0, skipped: false, tmpPath: '' };
     });
     if (!files.length) throw new Error('有一个分组没有文件');
     return {
@@ -2889,6 +2889,7 @@ async function finishUploadJob(job) {
   const missing = [];
   for (const group of job.groups) {
     for (const file of group.files) {
+      if (file.skipped) continue;
       if (!file.received) missing.push(file.name);
       else if (file.size && file.received !== file.size) missing.push(file.name);
     }
@@ -2913,6 +2914,7 @@ async function finishUploadJob(job) {
     for (let fi = 0; fi < group.files.length; fi += 1) {
       if (job.cancelled) throw new Error('已取消');
       const file = group.files[fi];
+      if (file.skipped) continue;
       job.groupIndex = gi;
       job.fileIndex = fi;
       job.current = file.name;
@@ -2967,6 +2969,25 @@ async function finishUploadJob(job) {
   job.phase = 'done';
   job.finishedAt = nowMs();
   broadcast({ type: 'import-done', job: importJobPublic(job), library: currentLibrary, state: publicState() });
+  return job;
+}
+
+async function skipUploadFile(job, gi, fi, reason) {
+  if (!job) throw new Error('上传任务不存在或已结束');
+  if (job.mode !== 'upload') throw new Error('不是上传任务');
+  if (job.status !== 'running') throw new Error('上传任务已结束');
+  const group = job.groups[gi];
+  const file = group && group.files[fi];
+  if (!file) throw new Error('上传文件位置不合法');
+  if (file.skipped) return job;
+  // Keep the array position intact: every later chunk request still addresses
+  // this file by (gi, fi), and splicing would shift the remaining indices.
+  file.skipped = true;
+  job.failed += 1;
+  job.failedNames.push(file.name || '媒体');
+  file.error = String(reason || '读取失败').slice(0, 300);
+  await fsp.rm(file.tmpPath, { force: true }).catch(() => {});
+  broadcast({ type: 'import-progress', job: importJobPublic(job) });
   return job;
 }
 
@@ -3591,6 +3612,22 @@ async function handleApi(req, res, pathname, url) {
       return sendJson(res, 200, { ok: true, received: file.received, size: file.size });
     } catch (err) {
       return sendJson(res, err.status || 400, { error: err.message, received: err.received });
+    }
+  }
+  if (pathname === '/api/import/upload/skip' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const job = activeUploadJob(String(body.uploadId || ''));
+    if (!job) return sendJson(res, 404, { error: '上传任务不存在或已结束' });
+    const gi = Number(body.gi);
+    const fi = Number(body.fi);
+    if (!Number.isInteger(gi) || !Number.isInteger(fi) || gi < 0 || fi < 0) {
+      return sendJson(res, 400, { error: '上传位置不合法' });
+    }
+    try {
+      await skipUploadFile(job, gi, fi, body.error);
+      return sendJson(res, 200, { ok: true, job: importJobPublic(job) });
+    } catch (err) {
+      return sendJson(res, 409, { error: err.message || '无法跳过该文件' });
     }
   }
   if (pathname === '/api/import/upload/finish' && method === 'POST') {

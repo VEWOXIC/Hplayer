@@ -212,4 +212,25 @@ test('Telegram 分块上传 -> 写入 HolyPlayer 导入 -> 扫描并建立分组
   assert.equal(missingFinish.status, 400);
   assert.match(missingFinish.data.error, /没有上传完成/);
   assert.equal(missingFinish.data.job.status, 'error');
+
+  const skipTitle = '测试跳过坏文件';
+  const skipGoodBytes = Buffer.concat([PNG, Buffer.from('skip-good')]);
+  const skipFiles = [
+    { name: 'telegram-demo-skip-good.png', bytes: skipGoodBytes },
+    { name: 'telegram-demo-skip-bad.mp4', bytes: Buffer.from('not-a-video') }
+  ];
+  const skipId = await begin(base, fileGroup(skipTitle, skipFiles));
+  const goodChunk = await chunk(base, skipId, 0, 0, 0, skipGoodBytes);
+  assert.equal(goodChunk.status, 200, JSON.stringify(goodChunk.data));
+  const skipped = await postJson(base, '/api/import/upload/skip', {
+    uploadId: skipId, gi: 0, fi: 1, error: '客户端读取失败'
+  });
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.data));
+  assert.equal(skipped.data.job.failed, 1);
+  const skipFinish = await finish(base, skipId);
+  assert.equal(skipFinish.status, 200, JSON.stringify(skipFinish.data));
+  assert.equal(skipFinish.data.job.imported, 1, '坏文件被跳过后，好文件仍应入库');
+  assert.equal(skipFinish.data.job.failed, 1);
+  await fs.access(path.join(sourceDir, 'HolyPlayer 导入', skipTitle, 'telegram-demo-skip-good.png'));
+  await assert.rejects(fs.access(path.join(sourceDir, 'HolyPlayer 导入', skipTitle, 'telegram-demo-skip-bad.mp4')));
 });

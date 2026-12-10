@@ -724,7 +724,7 @@
   function streamAndUpload(port, uploadId, files, total, initialDone = 0, initialErrors = []) {
     return new Promise((resolve, reject) => {
       const requestId = 'str_' + Math.random().toString(36).slice(2);
-      const state = { requestId, done: initialDone, errors: initialErrors.slice() };
+      const state = { requestId, done: initialDone, errors: initialErrors.slice(), failedFiles: [] };
       activeUpload = state;
       let failed = false;
       const fail = (err) => {
@@ -758,7 +758,12 @@
           }
           if (data.type === 'file-error') {
             state.done += 1;
-            state.errors.push(data.error || '未知错误');
+            const message = data.error || '未知错误';
+            state.errors.push(message);
+            state.failedFiles.push({
+              file: { gi: data.gi, fi: data.fi, name: data.name || '' },
+              error: message
+            });
             return;
           }
           if (data.type === 'file-done') {
@@ -791,12 +796,18 @@
     }
   }
 
-  async function prepareTelegramDocs(port, files, total) {
-    let index = 0;
+  async function prepareTelegramDocs(files) {
+    const usable = [];
+    const failed = [];
+    let prepared = 0;
+    const docTotal = files.filter((file) => file.docId && !file.src).length;
     for (const file of files) {
-      if (!file.docId || file.src) continue;
-      index += 1;
-      show('正在让 Telegram 准备视频 ' + index + '/' + total + '…');
+      if (!file.docId || file.src) {
+        usable.push(file);
+        continue;
+      }
+      prepared += 1;
+      show('正在让 Telegram 准备视频 ' + prepared + '/' + docTotal + '…');
       let resolved = null;
       let lastError = '';
       try {
@@ -810,25 +821,30 @@
       if (!resolved || !resolved.url) {
         // Do not fall back to the background downloadMediaURL path: that URL is
         // Telegram's progressive /stream endpoint and returns a repeated 512 KB
-        // prefix for Range requests. Fail loudly instead of importing garbage.
-        throw new Error(lastError || 'Telegram 没有返回完整的视频文件，请刷新页面后重试');
+        // prefix for Range requests. Skip this file instead of importing
+        // garbage, but keep importing the rest of the album.
+        failed.push({ file, error: lastError || 'Telegram 没有返回完整的视频文件，请刷新页面后重试' });
+        continue;
       }
       file.src = resolved.url;
       if (resolved.mime) file.mime = resolved.mime;
       if (resolved.name) file.resolvedName = resolved.name;
+      usable.push(file);
     }
+    return { usable, failed };
   }
 
   async function uploadTelegramFiles(port, uploadId, files, total) {
-    await prepareTelegramDocs(port, files, total);
+    const prepared = await prepareTelegramDocs(files);
     const remote = [];
     const local = [];
-    for (const file of files) {
+    for (const file of prepared.usable) {
       if (needsBackgroundFetch(file.src)) remote.push(file);
       else local.push(file);
     }
     let done = 0;
     const errors = [];
+    const failed = prepared.failed.slice();
     for (const file of remote) {
       show('正在读取 ' + Math.min(done + 1, total) + '/' + total + ' · ' + (file.name || '媒体'));
       const reply = await port.request({
@@ -839,13 +855,32 @@
         url: file.src
       }, 600000);
       if (!reply || !reply.ok) {
-        errors.push((reply && reply.error) || '读取媒体失败');
+        const error = (reply && reply.error) || '读取媒体失败';
+        errors.push(error);
+        failed.push({ file, error });
         continue;
       }
       done += 1;
     }
-    if (!local.length) return { done, errors };
-    return streamAndUpload(port, uploadId, local, total, done, errors);
+    if (!local.length) return { done, errors, failed };
+    const streamed = await streamAndUpload(port, uploadId, local, total, done + prepared.failed.length, errors);
+    return {
+      done: streamed.done,
+      errors: streamed.errors,
+      failed: failed.concat(streamed.failedFiles || [])
+    };
+  }
+
+  async function skipTelegramFile(port, uploadId, file, error) {
+    if (!file || !Number.isInteger(file.gi) || !Number.isInteger(file.fi)) return;
+    const reply = await port.request({
+      cmd: 'skip',
+      uploadId,
+      gi: file.gi,
+      fi: file.fi,
+      error: String(error || '读取失败')
+    }, 15000);
+    if (!reply || !reply.ok) console.warn('[HolyPlayer] 跳过失败文件时出错：', (reply && reply.error) || '未知错误');
   }
 
   async function uploadTelegramGroups(groups, stack, sourceId) {
@@ -871,9 +906,14 @@
         });
       });
       const state = await uploadTelegramFiles(port, uploadId, files, total);
-      if (state.errors.length) {
-        await port.request({ cmd: 'abort', uploadId }, 10000);
-        throw new Error('有媒体没有读取成功：' + state.errors.slice(0, 2).join('；'));
+      // A single broken video must not throw away the rest of an album. Mark
+      // every failed file as skipped on the server, then finish the job so all
+      // successfully uploaded files are still imported.
+      for (const item of state.failed) {
+        await skipTelegramFile(port, uploadId, item.file, item.error);
+      }
+      if (state.failed.length) {
+        show('有 ' + state.failed.length + ' 个媒体读取失败，已跳过，继续导入其余…');
       }
       const finish = await port.request({ cmd: 'finish', uploadId }, 180000);
       if (!finish || !finish.ok) throw new Error((finish && finish.error) || '保存媒体失败');
@@ -971,12 +1011,18 @@
       if (!groups.length) throw new Error('这条消息里没有找到可导入的图片或视频');
       const total = groups.reduce((sum, group) => sum + group.files.length, 0);
       if (total > 40) throw new Error('这条消息包含 ' + total + ' 个媒体，超过一次 40 个的限制');
-      const summary = await downloadTelegramGroups(groups, true, '');
-      if (summary.captured) {
-        show('已交给 Telegram 下载 ' + summary.captured + ' 个媒体，完成后自动入库。\n下载期间请保持此页面打开。');
-      } else {
-        show('已导入 ' + (summary.imported || total) + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
-      }
+      // Import the whole message through the same upload path as the viewer
+      // button. Telegram's native downloadToDisc() reports complete for files
+      // that no longer exist on disk, so it can never reliably enter the queue.
+      const job = await uploadTelegramGroups(groups, true, '');
+      const imported = Number(job.imported) || 0;
+      const skipped = Number(job.skipped) || 0;
+      const failed = Number(job.failed) || 0;
+      const parts = [];
+      if (imported) parts.push('已导入 ' + imported + ' 个媒体');
+      if (skipped) parts.push('跳过 ' + skipped + ' 个重复文件');
+      if (failed) parts.push(failed + ' 个媒体读取失败');
+      show((parts.length ? parts.join('，') : '没有写入新文件') + '\n下载与扫描在后台继续。');
       setTimeout(hide, 9000);
     } catch (err) {
       show(err.message || '导入失败', true);
@@ -1035,10 +1081,13 @@
       const job = await uploadTelegramGroups(groups, true, '');
       const imported = Number(job.imported) || 0;
       const skipped = Number(job.skipped) || 0;
+      const failed = Number(job.failed) || 0;
       if (imported > 0) {
-        show('已导入 ' + imported + ' 个媒体到 HolyPlayer\n下载与扫描在后台继续。');
+        show('已导入 ' + imported + ' 个媒体到 HolyPlayer' + (failed ? '，' + failed + ' 个读取失败' : '') + '\n下载与扫描在后台继续。');
       } else if (skipped > 0) {
         show('这条媒体已经在库里，跳过了 ' + skipped + ' 个重复文件。');
+      } else if (failed > 0) {
+        show('有 ' + failed + ' 个媒体读取失败，请稍后重试。', true);
       } else {
         show('没有写入新文件，请查看任务日志。', true);
       }

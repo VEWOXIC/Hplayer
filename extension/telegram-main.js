@@ -849,7 +849,7 @@
             if (!total) break;
           }
         } catch (err) {
-          send('file-error', { requestId, gi, fi, error: '读取中断：' + (err.message || err) });
+          send('file-error', { requestId, gi, fi, name: item.name, error: '读取中断：' + (err.message || err) });
           continue;
         } finally {
           if (objectUrl) URL.revokeObjectURL(objectUrl);

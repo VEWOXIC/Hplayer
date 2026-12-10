@@ -543,6 +543,23 @@ async function finishTelegramUpload(message) {
   return { ok: true, base: server.base, job: data.job };
 }
 
+async function skipTelegramUpload(message) {
+  const uploadId = String(message.uploadId || '');
+  if (!uploadId) throw new Error('上传任务缺少 id');
+  const gi = Number(message.gi);
+  const fi = Number(message.fi);
+  if (!Number.isInteger(gi) || !Number.isInteger(fi) || gi < 0 || fi < 0) {
+    throw new Error('上传文件位置不合法');
+  }
+  const server = await findServer();
+  const data = await fetchJson(server.base + '/api/import/upload/skip', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uploadId, gi, fi, error: String(message.error || '读取失败') })
+  }, 15000);
+  return { ok: true, base: server.base, job: data.job };
+}
+
 async function abortTelegramUpload(message) {
   const uploadId = String(message.uploadId || '');
   if (!uploadId) return { ok: true };
@@ -576,6 +593,7 @@ chrome.runtime.onConnect.addListener((port) => {
     else if (message.cmd === 'fetch') task = fetchTelegramMedia(message);
     else if (message.cmd === 'resolve-doc') task = resolveTelegramDoc(tabId, message.docId);
     else if (message.cmd === 'finish') task = finishTelegramUpload(message);
+    else if (message.cmd === 'skip') task = skipTelegramUpload(message);
     else if (message.cmd === 'abort') task = abortTelegramUpload(message);
     else {
       reply({ ok: false, error: '未知的上传指令' });
