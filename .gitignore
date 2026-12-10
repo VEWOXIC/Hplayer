@@ -2,6 +2,7 @@ data/
 test-media/
 test-source/
 node_modules/
+dist/
 *.log
 .tmp-*
 *.tmp
