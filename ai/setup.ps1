@@ -37,7 +37,7 @@ if (-not (Test-Path $Python)) {
 if (-not (Test-Path $Reqs)) { throw "Missing $Reqs" }
 Write-Host "Installing Python packages (first run can take 10-20 minutes)..." -ForegroundColor Yellow
 & $Python -m pip install --upgrade pip
-& $Python -m pip install --no-cache-dir -r $Reqs
+& $Python -m pip install --no-cache-dir --upgrade -r $Reqs
 if ($LASTEXITCODE -ne 0) { throw "pip install failed with code $LASTEXITCODE" }
 
 New-Item -ItemType Directory -Force -Path $Models | Out-Null
@@ -52,5 +52,22 @@ snapshot_download(repo_id=r"$repo", local_dir=r"$ModelDir", local_dir_use_symlin
   if ($LASTEXITCODE -ne 0) { throw "Model download failed with code $LASTEXITCODE" }
 }
 
-& $Python -c "import torch, transformers, sklearn; print('torch', torch.__version__, 'cuda', torch.cuda.is_available()); print('transformers', transformers.__version__)"
+$cudaProbe = @'
+import torch
+print("torch", torch.__version__, "cuda", torch.version.cuda)
+if not torch.cuda.is_available():
+    raise SystemExit("CUDA is not available: no usable NVIDIA GPU/driver found.")
+name = torch.cuda.get_device_name(0)
+major, minor = torch.cuda.get_device_capability(0)
+x = torch.randn(8, 8, device="cuda")
+y = x @ x
+torch.cuda.synchronize()
+print("GPU", name, "compute", f"{major}.{minor}")
+print("CUDA OK")
+'@
+Write-Host "Checking CUDA kernels..." -ForegroundColor Yellow
+& $Python -c $cudaProbe
+if ($LASTEXITCODE -ne 0) {
+  throw "CUDA self-test failed. RTX 50 needs PyTorch 2.7.1+cu128 and NVIDIA driver 570 or newer; update the driver, then reinstall from the AI panel."
+}
 Write-Host "AI setup complete." -ForegroundColor Green

@@ -23,7 +23,12 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "0.18.16"
+VERSION = "1.0.1"
+
+# The vision encoder is 224px. Keeping the source a little larger avoids
+# decoding 4K frames just to throw the pixels away in the processor.
+MAX_IMAGE_SIDE = 512
+MAX_VIDEO_SIDE = 448
 
 
 def log_event(payload):
@@ -256,7 +261,13 @@ class Embedder:
         from transformers import AutoModel, AutoProcessor
 
         self.torch = torch
-        self.device = torch.device(device if (device != "cuda" or torch.cuda.is_available()) else "cpu")
+        requested_cuda = str(device).startswith("cuda")
+        if requested_cuda and not torch.cuda.is_available():
+            raise RuntimeError(
+                "没有检测到可用的 CUDA。AI 索引需要 NVIDIA 显卡和驱动；"
+                "请更新驱动后在 AI 面板重新安装。"
+            )
+        self.device = torch.device(device)
         self.dtype = torch.float16 if (dtype == "float16" and self.device.type == "cuda") else torch.float32
         self.batch_size = max(1, int(batch_size or 8))
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
@@ -265,6 +276,37 @@ class Embedder:
             local_files_only=True,
             torch_dtype=self.dtype,
         ).to(self.device).eval()
+        # torch.cuda.is_available() can be True even when the installed wheel
+        # has no kernels for this GPU (the RTX 50 + cu121 failure mode).  A
+        # tiny real kernel launch catches that here instead of failing every
+        # video with "no kernel image is available".
+        if self.device.type == "cuda":
+            gpu_name = "unknown"
+            compute = "unknown"
+            try:
+                gpu_index = self.device.index if self.device.index is not None else 0
+                gpu_name = torch.cuda.get_device_name(gpu_index)
+                major, minor = torch.cuda.get_device_capability(gpu_index)
+                compute = f"{major}.{minor}"
+                probe = torch.randn(8, 8, device=self.device, dtype=self.dtype)
+                _ = probe @ probe
+                torch.cuda.synchronize()
+            except Exception as exc:
+                raise RuntimeError(
+                    "CUDA 自检失败：" + str(exc) +
+                    "。当前 PyTorch " + torch.__version__ +
+                    " / CUDA " + str(torch.version.cuda) +
+                    "，显卡 " + gpu_name +
+                    "。RTX 50 系列需要 PyTorch 2.7.1+cu128 和 NVIDIA 570 或更新驱动；"
+                    "请在 AI 面板重新安装。"
+                ) from exc
+            log_event({
+                "event": "cuda",
+                "gpu": gpu_name,
+                "compute": compute,
+                "torch": torch.__version__,
+                "cuda": torch.version.cuda,
+            })
         config = self.model.config
         text_config = getattr(config, "text_config", None)
         vision_config = getattr(config, "vision_config", None)
@@ -387,10 +429,16 @@ def load_image(path):
     from PIL import Image, ImageOps
 
     with Image.open(path) as img:
+        # JPEG draft mode decodes at 1/2, 1/4 or 1/8 scale when possible.
+        # The encoder only sees 224px, so this is a large CPU saving.
+        try:
+            img.draft("RGB", (MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+        except Exception:
+            pass
         img = ImageOps.exif_transpose(img)
         img = img.convert("RGB")
-        if img.width > 1280 or img.height > 1280:
-            img.thumbnail((1280, 1280))
+        if img.width > MAX_IMAGE_SIDE or img.height > MAX_IMAGE_SIDE:
+            img.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.BILINEAR)
         return img.copy()
 
 
@@ -405,14 +453,23 @@ def sample_times(duration, count):
 def video_segments(path, duration):
     """Return [(start,end,times)] for the video.
 
-    Short videos get one segment and 12 frames. Videos longer than 5 minutes
-    are cut into ~2 minute segments, 6 frames each, so distant scenes can keep
-    their own vectors.
+    Short videos get one segment with an adaptive 4-8 frames. Videos longer
+    than 5 minutes are cut into ~2 minute segments, 6 frames each, so distant
+    scenes can keep their own vectors.
     """
     if not duration or duration <= 0:
         return [(0.0, 0.0, [0.0])]
     if duration <= 300:
-        return [(0.0, duration, sample_times(duration, 12))]
+        # Short clips dominate large libraries.  Twelve random seeks per clip
+        # made CPU decode the bottleneck while the GPU sat idle; 4-8 frames
+        # are enough for a single SigLIP vector.
+        if duration <= 20:
+            count = 4
+        elif duration <= 90:
+            count = 6
+        else:
+            count = 8
+        return [(0.0, duration, sample_times(duration, count))]
     seg_len = 120.0
     count = max(1, min(12, int(np.ceil(duration / seg_len))))
     seg_len = duration / count
@@ -438,11 +495,16 @@ def read_video_frames(path, times):
             ok, frame = cap.read()
             if not ok or frame is None:
                 continue
+            height, width = frame.shape[:2]
+            scale = MAX_VIDEO_SIDE / max(height, width)
+            if scale < 1.0:
+                frame = cv2.resize(
+                    frame,
+                    (max(1, int(width * scale)), max(1, int(height * scale))),
+                    interpolation=cv2.INTER_AREA,
+                )
             frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            image = Image.fromarray(frame)
-            if image.width > 1280 or image.height > 1280:
-                image.thumbnail((1280, 1280))
-            frames.append(image.copy())
+            frames.append(Image.fromarray(frame).copy())
     finally:
         cap.release()
     return frames, len(frames)
