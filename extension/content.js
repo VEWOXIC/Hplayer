@@ -113,10 +113,9 @@
   // visible window, so a bottom-anchored button lands off-screen. Anchor the
   // direct-media button to the top-right instead.
   if (isDirectMedia) {
-    wrap.style.position = 'static';
-    wrap.style.right = 'auto';
-    wrap.style.top = 'auto';
-    wrap.style.bottom = 'auto';
+    // The shadow host is still clipped on native media documents. Hide its
+    // button entirely so only the light-DOM popover button is visible.
+    wrap.style.display = 'none';
   }
   let btn = shadow.querySelector('.btn');
   let label = shadow.querySelector('.label');
