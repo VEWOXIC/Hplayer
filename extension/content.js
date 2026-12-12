@@ -8,6 +8,10 @@
   const isTwiclip = host === 'twiclip.app' || host.endsWith('.twiclip.app');
   const isTme = host === 't.me' || host === 'telegram.me' || host === 'telegram.dog';
   const isTelegramWeb = host === 'web.telegram.org';
+  // Direct media links (for example video.twimg.com/...mp4) are a single file,
+  // not a feed page. They need the same floating import button as X/Twitter.
+  const isDirectMedia = (host === 'video.twimg.com' || host === 'pbs.twimg.com')
+    && /\.(?:jpe?g|png|gif|webp|avif|bmp|mp4|m4v|webm|mov|ogv|mkv|avi|wmv|flv|ts|m2ts)$/i.test(location.pathname);
 
   const tmePath = location.pathname;
   const tmeSupported = isTme && (
@@ -16,7 +20,7 @@
     (/^\/[A-Za-z0-9_]{2,}\/?$/.test(tmePath) && !/^\/(?:s|iv|c|joinchat|addstickers|share|proxy)\/?$/.test(tmePath))
   );
 
-  if (!isGofile && !isTwitter && !isTwiclip && !isTelegramWeb && !tmeSupported) return;
+  if (!isGofile && !isTwitter && !isTwiclip && !isTelegramWeb && !tmeSupported && !isDirectMedia) return;
 
   const TELEGRAM_MAIN_FILE = 'telegram-main.js';
   const pending = new Map();
@@ -28,7 +32,10 @@
   const root = document.createElement('div');
   root.id = 'hplayer-grab-root';
   // 零尺寸容器：避免在 Telegram 页面上多出一个全屏合成层，减少滚动/动画卡顿。
-  root.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
+  // 原生媒体页的 0x0 宿主会把 fixed 子元素裁掉，这里换成全屏透明层。
+  root.style.cssText = isDirectMedia
+    ? 'position:fixed;top:70px;right:18px;z-index:2147483647;pointer-events:auto;'
+    : 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
   const shadow = root.attachShadow({ mode: 'open' });
   shadow.innerHTML = [
     '<style>',
@@ -100,9 +107,20 @@
     '</div>'
   ].join('');
 
-  const panel = shadow.querySelector('.panel');
-  const btn = shadow.querySelector('.btn');
-  const label = shadow.querySelector('.label');
+  let panel = shadow.querySelector('.panel');
+  const wrap = shadow.querySelector('.wrap');
+  // Chrome's native media document reports a taller CSS viewport than the
+  // visible window, so a bottom-anchored button lands off-screen. Anchor the
+  // direct-media button to the top-right instead.
+  if (isDirectMedia) {
+    wrap.style.position = 'static';
+    wrap.style.right = 'auto';
+    wrap.style.top = 'auto';
+    wrap.style.bottom = 'auto';
+  }
+  let btn = shadow.querySelector('.btn');
+  let label = shadow.querySelector('.label');
+  let panelIsPopover = false;
   const picker = shadow.querySelector('.picker');
   const pickerSource = shadow.querySelector('.picker-source');
   const pickerList = shadow.querySelector('.picker-list');
@@ -121,10 +139,20 @@
     panel.textContent = String(text || '');
     panel.classList.add('show');
     panel.classList.toggle('error', Boolean(isError));
+    if (panelIsPopover) {
+      try { panel.showPopover(); } catch (err) { /* already open */ }
+    } else {
+      panel.style.display = 'block';
+    }
   }
 
   function hide() {
     panel.classList.remove('show');
+    if (panelIsPopover) {
+      try { panel.hidePopover(); } catch (err) { /* already closed */ }
+    } else {
+      panel.style.display = 'none';
+    }
   }
 
   function pickerKey(gi, fi) {
@@ -500,6 +528,26 @@
 
   label.textContent = detectLabel();
 
+  // Chrome's native media document clips fixed elements that live inside a
+  // shadow host. Use a plain light-DOM button/toast for those pages instead.
+  if (isDirectMedia) {
+    const directToast = document.createElement('div');
+    directToast.setAttribute('popover', 'manual');
+    directToast.style.cssText = 'position:fixed!important;top:124px!important;left:18px!important;right:auto!important;bottom:auto!important;margin:0!important;max-width:min(460px,calc(100vw - 220px));padding:10px 14px;border-radius:10px;background:rgba(17,20,28,.96);color:#e8ebf5;border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 30px rgba(0,0,0,.45);font:12px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;white-space:pre-line;pointer-events:none;';
+    document.body.appendChild(directToast);
+    const directButton = document.createElement('button');
+    directButton.type = 'button';
+    directButton.setAttribute('popover', 'manual');
+    directButton.textContent = '发送到 HolyPlayer';
+    directButton.style.cssText = 'position:fixed!important;top:70px!important;left:18px!important;right:auto!important;bottom:auto!important;margin:0!important;display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border:0;border-radius:999px;color:#fff;font:600 13px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;cursor:pointer;background:linear-gradient(135deg,#6f86ff,#8f6bff);box-shadow:0 8px 24px rgba(111,134,255,.4);';
+    document.body.appendChild(directButton);
+    try { directButton.showPopover(); } catch (err) { /* ignore */ }
+    panel = directToast;
+    btn = directButton;
+    label = directButton;
+    panelIsPopover = true;
+  }
+
   function tweetUrl() {
     const match = location.pathname.match(/\/status\/(\d+)/);
     return match ? 'https://x.com/i/status/' + match[1] : '';
@@ -522,6 +570,7 @@
     if (isTwiclip) return /[?&]clip=|^\/(?:clip|tweet|video|media\/video)\//.test(location.search + location.pathname) ? [location.href] : [];
     if (isTwitter) return tweetUrl() ? [tweetUrl()] : [];
     if (tmeSupported) return [location.href];
+    if (isDirectMedia) return [location.href];
     return [];
   }
 

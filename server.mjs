@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -205,6 +205,7 @@ function defaultState() {
     dissolvedStacks: {},
     splitItems: {},
     stackCovers: {},
+    stackNames: {},
     manualGroups: [],
     mediaStats: {},
     mediaHashes: {},
@@ -320,7 +321,8 @@ function normalizeTags(raw) {
       id,
       name,
       color: normalizeTagColor(value.color),
-      createdAt: Math.max(0, Number(value.createdAt) || Date.now())
+      createdAt: Math.max(0, Number(value.createdAt) || Date.now()),
+      autoTrack: value.autoTrack === true
     });
     if (out.length >= 200) break;
   }
@@ -385,6 +387,9 @@ function normalizeState(raw) {
   merged.dissolvedStacks = merged.dissolvedStacks && typeof merged.dissolvedStacks === 'object' ? merged.dissolvedStacks : {};
   merged.splitItems = merged.splitItems && typeof merged.splitItems === 'object' ? merged.splitItems : {};
   merged.stackCovers = merged.stackCovers && typeof merged.stackCovers === 'object' ? merged.stackCovers : {};
+  merged.stackNames = merged.stackNames && typeof merged.stackNames === 'object' && !Array.isArray(merged.stackNames)
+    ? Object.fromEntries(Object.entries(merged.stackNames).filter(([id, name]) => typeof id === 'string' && typeof name === 'string' && name.trim()).map(([id, name]) => [id, name.trim().slice(0, 80)]).slice(0, 5000))
+    : {};
   merged.mediaStats = normalizeMediaStats(merged.mediaStats);
   merged.mediaHashes = normalizeMediaHashes(merged.mediaHashes);
   merged.tags = normalizeTags(merged.tags);
@@ -645,12 +650,13 @@ function makeAutoStack(cluster, key, dir, prefix, date) {
   const first = cluster[0];
   const minute = Math.floor(first._seriesTime / 60000);
   const id = 's_' + shortHash(dir + '|' + key + '|' + minute + '|' + first.id);
+  const customName = typeof state.stackNames[id] === 'string' ? state.stackNames[id].trim() : '';
   return {
     id,
     auto: true,
     key,
     dir,
-    label: seriesLabel(prefix, date, first),
+    label: customName || seriesLabel(prefix, date, first),
     itemIds: cluster.map((item) => item.id),
     coverId: first.id,
     createdAt: first._seriesTime
@@ -672,12 +678,13 @@ function applyGroups(items) {
     const sid = 'm_' + shortHash(ids.slice().sort().join('|'));
     const members = ids.map((id) => byId.get(id));
     const cover = state.stackCovers[sid] && ids.includes(state.stackCovers[sid]) ? state.stackCovers[sid] : ids[0];
+    const customName = typeof state.stackNames[sid] === 'string' ? state.stackNames[sid].trim() : '';
     const stack = {
       id: sid,
       auto: false,
       key: 'manual',
       dir: members[0].dir,
-      label: (typeof group.label === 'string' && group.label.trim()) ? group.label.trim().slice(0, 80) : '手动组合',
+      label: customName || ((typeof group.label === 'string' && group.label.trim()) ? group.label.trim().slice(0, 80) : '手动组合'),
       itemIds: ids,
       coverId: cover,
       createdAt: Math.min(...members.map(getTime))
@@ -1777,6 +1784,7 @@ async function runAiQueueCheck() {
     const started = await ai.index(batch, false);
     if (!started || started.ok === false) throw new Error((started && started.error) || '无法启动后台索引');
     await waitForAiJob();
+    await queueAutoTrackTags(batch.map((item) => item.id));
     console.log('AI background index finished.');
   } catch (err) {
     console.error('AI background index failed:', err.message);
@@ -1809,6 +1817,58 @@ function aiTagContext(tagId) {
     if (map && map[tagId] === 'manual') manualIds.push(mediaId);
   }
   return { tag, manualIds, negativeIds };
+}
+
+let autoTagChain = Promise.resolve();
+
+function queueAutoTrackTags(candidateIds) {
+  const ids = [...new Set((candidateIds || []).map((value) => String(value || '')).filter((id) => id && itemById.has(id)))];
+  if (!ids.length) return Promise.resolve({ tags: 0, applied: 0, skipped: 0 });
+  autoTagChain = autoTagChain
+    .then(() => applyAutoTrackTags(ids))
+    .catch((err) => { console.error('自动跟踪标签失败:', err.message); return { tags: 0, applied: 0, skipped: 0 }; });
+  return autoTagChain;
+}
+
+async function applyAutoTrackTags(candidateIds) {
+  const tracked = state.tags.filter((tag) => tag.autoTrack === true);
+  if (!tracked.length) return { tags: 0, applied: 0, skipped: 0 };
+  if (!state.settings.ai.enabled) return { tags: tracked.length, applied: 0, skipped: tracked.length };
+  const candidates = [...new Set((candidateIds || []).map((value) => String(value || '')).filter((id) => id && itemById.has(id)))];
+  if (!candidates.length) return { tags: tracked.length, applied: 0, skipped: tracked.length };
+  let applied = 0;
+  let skipped = 0;
+  for (const tag of tracked) {
+    const ctx = aiTagContext(tag.id);
+    // A single sample is too easy to overfit; require at least two manual picks.
+    if (!ctx || ctx.manualIds.length < 2) { skipped += 1; continue; }
+    try {
+      const result = await ai.scoreTag({
+        name: ctx.tag.name,
+        manualIds: ctx.manualIds,
+        negativeIds: ctx.negativeIds,
+        targetIds: candidates
+      });
+      if (!result || result.ok === false) { skipped += 1; continue; }
+      const above = new Set((result.aboveIds || []).map((value) => String(value)));
+      for (const id of candidates) {
+        if (!above.has(id)) continue;
+        if (!state.itemTags[id]) state.itemTags[id] = {};
+        if (state.itemTags[id][tag.id] === 'manual') continue;
+        if (state.itemTags[id][tag.id] !== 'weak') applied += 1;
+        state.itemTags[id][tag.id] = 'weak';
+      }
+    } catch (err) {
+      skipped += 1;
+      console.error('自动跟踪标签「' + tag.name + '」失败:', err.message);
+    }
+  }
+  if (applied) {
+    await saveState();
+    broadcast({ type: 'tags-update', tags: state.tags, itemTags: state.itemTags, autoTrack: { applied, skipped } });
+  }
+  console.log('自动跟踪标签：新增 ' + applied + ' 个弱标签，跳过 ' + skipped + ' 个标签');
+  return { tags: tracked.length, applied, skipped };
 }
 
 function publicState() {
@@ -3809,10 +3869,24 @@ async function handleApi(req, res, pathname, url) {
       });
       for (const id of stack.itemIds) state.splitItems[id] = true;
     }
+    delete state.stackNames[stackId];
     await saveState();
     const lib = rebuildLibrary();
     if (lib) await saveCache();
     return sendJson(res, 200, { library: lib });
+  }
+  if (pathname === '/api/groups/rename' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const stackId = String(body.stackId || '');
+    const stack = currentLibrary ? currentLibrary.stacks.find((s) => s.id === stackId) : null;
+    if (!stack) return sendJson(res, 404, { error: '分组不存在' });
+    const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (name) state.stackNames[stackId] = name;
+    else delete state.stackNames[stackId];
+    await saveState();
+    const lib = rebuildLibrary();
+    if (lib) await saveCache();
+    return sendJson(res, 200, { library: lib, name: name || stack.label });
   }
   if (pathname === '/api/groups/cover' && method === 'POST') {
     const body = await readJsonBody(req);
@@ -3875,7 +3949,12 @@ async function handleApi(req, res, pathname, url) {
     }
 
     const groupId = 'm_' + shortHash(members.slice().sort().join('|'));
-    if (targetStack && targetStack.id !== groupId) delete state.stackCovers[targetStack.id];
+    const customName = targetStack && typeof state.stackNames[targetStack.id] === 'string' ? state.stackNames[targetStack.id] : '';
+    if (targetStack && targetStack.id !== groupId) {
+      delete state.stackCovers[targetStack.id];
+      delete state.stackNames[targetStack.id];
+    }
+    if (customName) state.stackNames[groupId] = customName;
     if (coverId) state.stackCovers[groupId] = coverId;
     state.manualGroups.push({ id: groupId, itemIds: members, label, createdAt });
     for (const id of members) delete state.splitItems[id];
@@ -3907,10 +3986,12 @@ async function handleApi(req, res, pathname, url) {
           createdAt: stack.createdAt || nowMs()
         });
         if (stack.coverId && remaining.includes(stack.coverId)) state.stackCovers[newId] = stack.coverId;
+        if (state.stackNames[stack.id]) state.stackNames[newId] = state.stackNames[stack.id];
       } else {
         for (const itemId of remaining) state.splitItems[itemId] = true;
       }
       delete state.stackCovers[stack.id];
+      delete state.stackNames[stack.id];
       state.splitItems[id] = true;
     }
 
@@ -3924,6 +4005,7 @@ async function handleApi(req, res, pathname, url) {
     state.dissolvedStacks = {};
     state.splitItems = {};
     state.stackCovers = {};
+    state.stackNames = {};
     await saveState();
     const lib = rebuildLibrary();
     if (lib) await saveCache();
@@ -4011,6 +4093,11 @@ async function handleApi(req, res, pathname, url) {
     if (!items.length) return sendJson(res, 400, { error: '媒体库里还没有可索引的图片或视频' });
     try {
       const result = await ai.index(items, !!body.force);
+      if (result && result.ok !== false) {
+        waitForAiJob()
+          .then(() => queueAutoTrackTags(items.map((item) => item.id)))
+          .catch((err) => console.error('自动跟踪标签失败:', err.message));
+      }
       return sendJson(res, 200, { ok: true, result, status: await aiStatusPayload() });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
@@ -4174,7 +4261,7 @@ async function handleApi(req, res, pathname, url) {
       try { name = normalizeTagName(body.name); }
       catch (err) { return sendJson(res, 400, { error: err.message }); }
       if (tagByName(name)) return sendJson(res, 409, { error: '已经有同名标签：' + name });
-      const tag = { id: 't_' + crypto.randomBytes(5).toString('hex'), name, color: normalizeTagColor(body.color), createdAt: nowMs() };
+      const tag = { id: 't_' + crypto.randomBytes(5).toString('hex'), name, color: normalizeTagColor(body.color), createdAt: nowMs(), autoTrack: false };
       state.tags.push(tag);
       await saveState();
       return sendJson(res, 200, { tag, tags: state.tags, itemTags: state.itemTags });
@@ -4189,6 +4276,13 @@ async function handleApi(req, res, pathname, url) {
       if (duplicate) return sendJson(res, 409, { error: '已经有同名标签：' + name });
       tag.name = name;
       if (body.color) tag.color = normalizeTagColor(body.color);
+      await saveState();
+      return sendJson(res, 200, { tag, tags: state.tags, itemTags: state.itemTags });
+    }
+    if (action === 'track') {
+      const tag = state.tags.find((item) => item.id === String(body.id || ''));
+      if (!tag) return sendJson(res, 404, { error: '标签不存在' });
+      tag.autoTrack = body.value !== false;
       await saveState();
       return sendJson(res, 200, { tag, tags: state.tags, itemTags: state.itemTags });
     }

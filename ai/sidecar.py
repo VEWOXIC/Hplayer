@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 # The vision encoder is 224px. Keeping the source a little larger avoids
 # decoding 4K frames just to throw the pixels away in the processor.
@@ -1116,7 +1116,13 @@ class Service:
                 "kind": meta.get(media_id, {}).get("kind", ""),
                 "duration": meta.get(media_id, {}).get("duration", 0),
             })
-        above_ids = [ids[int(idx)] for idx in np.where(scores >= threshold)[0]][:2000]
+        id_set = set(ids)
+        target_ids = [str(v) for v in (payload.get("targetIds") or []) if str(v) in id_set][:50000]
+        if target_ids:
+            index_map = {media_id: i for i, media_id in enumerate(ids)}
+            above_ids = [media_id for media_id in target_ids if float(scores[index_map[media_id]]) >= threshold]
+        else:
+            above_ids = [ids[int(idx)] for idx in np.where(scores >= threshold)[0]][:2000]
         return {
             "ok": True,
             "tag": name,
@@ -1134,6 +1140,7 @@ class Service:
             "top": top,
             "above": int(np.sum(scores >= threshold)),
             "aboveIds": above_ids,
+            "targetAbove": len(above_ids) if target_ids else None,
         }
 
     def explain(self, payload):

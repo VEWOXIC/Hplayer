@@ -2607,6 +2607,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .tag-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-mini { border: 1px solid var(--line); background: var(--surface-2); color: var(--text-dim); font: inherit; font-size: 11px; padding: 4px 8px; border-radius: 7px; cursor: pointer; }
 .tag-mini:hover { color: var(--text); border-color: var(--line-strong); }
+.tag-mini.is-on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 14%, var(--surface-2)); }
 .tag-mini.danger:hover { color: #ff8a8a; border-color: rgba(255, 100, 100, .45); }
 .tag-row-actions { display: flex; gap: 6px; flex: none; }
 

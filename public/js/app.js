@@ -623,6 +623,8 @@ function bindUi() {
     if (systemFilter) { focusBlockedTag(); return; }
     const rename = event.target.closest('[data-tag-rename]');
     if (rename) { renameTag(rename.getAttribute('data-tag-rename')); return; }
+    const track = event.target.closest('[data-tag-track]');
+    if (track) { toggleTagTrack(track.getAttribute('data-tag-track')); return; }
     const ai = event.target.closest('[data-tag-ai]');
     if (ai) { openAiTagDialog(ai.getAttribute('data-tag-ai')); return; }
     const remove = event.target.closest('[data-tag-delete]');
@@ -3297,6 +3299,10 @@ function renderTagList() {
     row.append(el('span', 'tag-row-name', tag.name));
     row.append(el('span', 'tag-row-count', manual + (weak ? ' + ' + weak + ' 弱' : '') + ' 项'));
     const actions = el('div', 'tag-row-actions');
+    const track = el('button', 'tag-mini' + (tag.autoTrack ? ' is-on' : ''), '自动');
+    track.type = 'button';
+    track.dataset.tagTrack = tag.id;
+    track.title = tag.autoTrack ? '自动跟踪已开启：新入库媒体达到相似度阈值时自动打弱标签' : '开启自动跟踪：新入库媒体达到相似度阈值时自动打弱标签';
     const ai = el('button', 'tag-mini', 'AI 筛选');
     ai.type = 'button';
     ai.dataset.tagAi = tag.id;
@@ -3307,7 +3313,7 @@ function renderTagList() {
     const remove = el('button', 'tag-mini danger', '删除');
     remove.type = 'button';
     remove.dataset.tagDelete = tag.id;
-    actions.append(ai, rename, remove);
+    actions.append(track, ai, rename, remove);
     row.append(actions);
     els.tagList.append(row);
   }
@@ -3339,6 +3345,26 @@ async function renameTag(id) {
     applyTagsPayload(result);
   } catch (err) {
     toast(err.message || '无法重命名标签', { type: 'error' });
+  }
+}
+
+async function toggleTagTrack(id) {
+  const tag = state.tags.find((item) => item.id === id);
+  if (!tag) return;
+  const next = !tag.autoTrack;
+  try {
+    const result = await api('/api/tags', { body: { action: 'track', id, value: next } });
+    applyTagsPayload(result);
+    if (next) {
+      let manual = 0;
+      for (const map of Object.values(state.itemTags || {})) if (map && map[id] === 'manual') manual += 1;
+      if (manual < 2) toast('已开启自动跟踪；这个标签至少需要 2 个手动标记才会开始自动打标', { duration: 5200 });
+      else toast('已开启自动跟踪：新入库媒体会自动匹配这个标签');
+    } else {
+      toast('已关闭自动跟踪');
+    }
+  } catch (err) {
+    toast(err.message || '无法修改自动跟踪', { type: 'error' });
   }
 }
 
@@ -6774,6 +6800,7 @@ function ensureStackDialog() {
         '<div class="stack-modal-actions">' +
           '<button id="stackPlayBtn" class="btn btn-primary btn-sm" type="button">播放整组</button>' +
           '<button id="stackShuffleBtn" class="btn btn-ghost btn-sm" type="button">随机本组</button>' +
+          '<button id="stackRenameBtn" class="btn btn-ghost btn-sm" type="button">改名</button>' +
           '<button id="stackSplitBtn" class="btn btn-ghost btn-sm" type="button">拆分</button>' +
           '<button id="stackCloseBtn" class="icon-btn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>' +
         '</div>' +
@@ -6788,6 +6815,7 @@ function ensureStackDialog() {
     grid: document.getElementById('stackGrid'),
     play: document.getElementById('stackPlayBtn'),
     shuffle: document.getElementById('stackShuffleBtn'),
+    rename: document.getElementById('stackRenameBtn'),
     split: document.getElementById('stackSplitBtn'),
     close: document.getElementById('stackCloseBtn')
   };
@@ -6815,6 +6843,9 @@ function ensureStackDialog() {
     stackDialog.close();
     player.open(list, 0, { source: '分组随机 · ' + entry.name });
   });
+  stackRefs.rename.addEventListener('click', () => renameStack(state.currentStackEntry));
+  stackRefs.title.title = '双击也可以改名';
+  stackRefs.title.addEventListener('dblclick', () => renameStack(state.currentStackEntry));
   stackRefs.split.addEventListener('click', async () => {
     const entry = state.currentStackEntry;
     if (!entry) return;
@@ -6831,6 +6862,33 @@ function ensureStackDialog() {
 
 function findStackEntry(stackId) {
   return state.entries.find((entry) => entry.type === 'stack' && entry.stack.id === stackId) || null;
+}
+
+async function renameStack(entry) {
+  if (!entry || entry.type !== 'stack' || state.groupBusy) return;
+  const name = window.prompt('新的分组名称（留空恢复默认）', entry.name);
+  if (name === null) return;
+  const nextName = name.trim();
+  if (nextName === entry.name) return;
+  state.groupBusy = true;
+  try {
+    const stackId = entry.stack.id;
+    const wasModal = !!(stackDialog && stackDialog.open);
+    const result = await api('/api/groups/rename', { body: { stackId, name: nextName } });
+    if (result.library) {
+      setLibrary(result.library, { resetScroll: false, patch: true });
+      if (wasModal) {
+        const next = findStackEntry(stackId);
+        if (next) openStackModal(next);
+        else if (stackDialog) stackDialog.close();
+      }
+      toast(nextName ? '已重命名分组' : '已恢复默认分组名称');
+    }
+  } catch (err) {
+    toast(err.message || '重命名分组失败', { type: 'error' });
+  } finally {
+    state.groupBusy = false;
+  }
 }
 
 function updateStackItemTagButton(button, item) {
@@ -8511,6 +8569,8 @@ function setupSse() {
       if (data.state) applyServerState(data.state);
       if (data.library) setLibrary(data.library, { resetScroll: false, patch: true });
       renderTrashCount();
+    } else if (data.type === 'tags-update') {
+      applyTagsPayload({ tags: data.tags, itemTags: data.itemTags });
     } else if (data.type === 'source-merge-start' || data.type === 'source-merge-progress') {
       if (data.job) {
         state.mergeJob = data.job;
