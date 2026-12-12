@@ -749,44 +749,122 @@ export function sanitizeResolvedGroups(groups) {
   }));
 }
 
+function isRetryableDownloadError(err) {
+  const msg = String(err && err.message ? err.message : err || '');
+  return /terminated|other side closed|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR|socket hang up|fetch failed|network|aborted/i.test(msg);
+}
+
+function contentRangeTotal(value) {
+  const match = String(value || '').match(/\/(\d+)\s*$/);
+  return match ? Number(match[1]) || 0 : 0;
+}
+
+function contentRangeStart(value) {
+  const match = String(value || '').match(/^bytes\s+(\d+)-/i);
+  return match ? Number(match[1]) : -1;
+}
+
 export async function downloadToFile(url, dest, options = {}) {
   if (!isSafeRemoteUrl(url)) throw new Error('不允许下载这个地址');
   const controller = options.controller || new AbortController();
-  const headers = { 'user-agent': UA, accept: '*/*', ...(options.headers || {}) };
-  let res;
-  try {
-    res = await fetchRetry(url, { headers, redirect: 'follow', signal: controller.signal });
-  } catch (err) {
-    if (controller.signal.aborted) throw new Error('已取消');
-    const msg = String(err && err.message ? err.message : err || '');
-    if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network/i.test(msg)) {
-      throw new Error('下载失败：网络请求失败，请检查系统代理或稍后重试');
-    }
-    throw err;
-  }
-  if (!res.ok) throw new Error('下载失败 HTTP ' + res.status);
-  const total = Number(res.headers.get('content-length')) || 0;
-  const type = String(res.headers.get('content-type') || '').split(';')[0].trim();
-  if (/^text\/html/i.test(type)) throw new Error('下载链接返回了网页而不是媒体文件，可能链接已失效或需要登录');
+  const baseHeaders = { 'user-agent': UA, accept: '*/*', ...(options.headers || {}) };
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   const tmp = dest + '.part';
-  const handle = await fsp.open(tmp, 'w');
   let received = 0;
+  let total = 0;
+  let type = '';
+  let handle = null;
+  let lastError = null;
+
   try {
-    for await (const chunk of res.body) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
       if (controller.signal.aborted) throw new Error('已取消');
-      await handle.write(chunk);
-      received += chunk.length;
-      if (options.onProgress) options.onProgress(received, total);
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+      const headers = { ...baseHeaders };
+      if (received > 0) headers.range = 'bytes=' + received + '-';
+      // A single stuck edge must not freeze the whole import. Each attempt is
+      // capped; if it times out we reconnect with a Range request from the
+      // bytes already written.
+      const attemptSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+
+      let res;
+      try {
+        res = await fetchRetry(url, { headers, redirect: 'follow', signal: attemptSignal }, 1);
+      } catch (err) {
+        if (controller.signal.aborted) throw new Error('已取消');
+        lastError = err;
+        if (isRetryableDownloadError(err) && attempt < 5) continue;
+        const msg = String(err && err.message ? err.message : err || '');
+        if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|network/i.test(msg)) {
+          throw new Error('下载失败：网络请求失败，请检查系统代理或稍后重试');
+        }
+        throw err;
+      }
+
+      if (res.status === 416 && received > 0 && total && received >= total) {
+        if (handle) await handle.close().catch(() => {});
+        handle = null;
+        await fsp.rename(tmp, dest);
+        return { bytes: received, type, total };
+      }
+      if (!res.ok && res.status !== 206) {
+        lastError = new Error('下载失败 HTTP ' + res.status);
+        if ((res.status === 429 || res.status >= 500) && attempt < 5) continue;
+        throw lastError;
+      }
+
+      const nextType = String(res.headers.get('content-type') || '').split(';')[0].trim();
+      if (/^text\/html/i.test(nextType)) {
+        lastError = new Error('下载链接返回了网页而不是媒体文件，可能链接已失效或需要登录');
+        throw lastError;
+      }
+      const rangeTotal = contentRangeTotal(res.headers.get('content-range'));
+      if (rangeTotal) total = rangeTotal;
+      else if (received === 0) total = Number(res.headers.get('content-length')) || 0;
+      if (nextType) type = nextType;
+
+      if (received > 0 && res.status === 200) {
+        // The server ignored Range and sent the whole file again.
+        received = 0;
+        if (handle) { await handle.close().catch(() => {}); handle = null; }
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+      } else if (received > 0 && res.status === 206) {
+        const start = contentRangeStart(res.headers.get('content-range'));
+        if (start >= 0 && start !== received) {
+          lastError = new Error('下载断点不连续，请重试');
+          throw lastError;
+        }
+      }
+      if (!handle) handle = await fsp.open(tmp, received > 0 ? 'a' : 'w');
+
+      try {
+        for await (const chunk of res.body) {
+          if (controller.signal.aborted) throw new Error('已取消');
+          await handle.write(chunk);
+          received += chunk.length;
+          if (options.onProgress) options.onProgress(received, total);
+        }
+        await handle.close();
+        handle = null;
+        if (total && received < total) {
+          lastError = new Error('下载连接提前结束');
+          continue;
+        }
+        await fsp.rename(tmp, dest);
+        return { bytes: received, type, total: total || received };
+      } catch (err) {
+        lastError = err;
+        if (handle) { await handle.close().catch(() => {}); handle = null; }
+        if (controller.signal.aborted) throw new Error('已取消');
+        if (!isRetryableDownloadError(err) || attempt >= 5) throw err;
+      }
     }
+    throw lastError || new Error('下载失败');
   } catch (err) {
-    await handle.close().catch(() => {});
+    if (handle) await handle.close().catch(() => {});
     await fsp.rm(tmp, { force: true }).catch(() => {});
     throw err;
   }
-  await handle.close();
-  await fsp.rename(tmp, dest);
-  return { bytes: received, type, total };
 }
 
 export function uniquePath(dir, name) {
