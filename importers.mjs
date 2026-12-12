@@ -171,6 +171,12 @@ async function createGofileAccount(dataDir) {
   return gofileAccount;
 }
 
+async function refreshGofileAccount(dataDir) {
+  gofileAccount = null;
+  try { await fsp.rm(gofileTokenFile(dataDir), { force: true }); } catch (err) { /* ignore */ }
+  return createGofileAccount(dataDir);
+}
+
 async function getGofileToken(dataDir, provided) {
   if (provided && /^[A-Za-z0-9]{10,80}$/.test(String(provided))) return String(provided);
   const saved = await loadGofileAccount(dataDir);
@@ -227,10 +233,12 @@ async function gofileContents(dataDir, code, token, wt, retried = false) {
   const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch (err) { /* ignore */ }
-  if (res.status === 401 && !retried) {
-    gofileAccount = null;
-    const fresh = await getGofileToken(dataDir, '');
-    return gofileContents(dataDir, code, fresh, await generateGofileWt(dataDir, fresh), true);
+  const wrongToken = data && (data.status === 'error-wrongToken' || data.status === 'error-tokenRequired');
+  if (!retried && (res.status === 401 || wrongToken)) {
+    // Guest tokens expire. Creating a new account must not fall back to the
+    // saved token file, otherwise the retry repeats the same failure.
+    const fresh = await refreshGofileAccount(dataDir);
+    return gofileContents(dataDir, code, fresh.token, await generateGofileWt(dataDir, fresh.token), true);
   }
   if (res.status === 429 || (data && data.status === 'error-rateLimit')) {
     throw new Error('Gofile 接口暂时限流（429），请过几分钟再试，或在 Gofile 页面用浏览器插件发送');
