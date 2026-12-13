@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '1.1.3';
+const VERSION = '1.1.4';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -2607,6 +2607,7 @@ async function runSourceMerge(job) {
 const IMPORT_ROOT_NAME = 'HolyPlayer 导入';
 const pendingImports = new Map();
 let importJob = null;
+const importQueue = [];
 
 function importJobPublic(job) {
   if (!job) return null;
@@ -2637,6 +2638,8 @@ function importJobPublic(job) {
     error: job.error,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
+    queuePosition: job.queuePosition || 0,
+    queueLength: importQueue.length,
     groups: job.groups.map((group) => ({ title: group.title, kind: group.kind, files: group.files.length }))
   };
 }
@@ -3401,14 +3404,12 @@ async function runImportJob(job, groups) {
   return job;
 }
 
-function startImportJob(groups, sourceId, stack, dedupe) {
-  if (importJob && importJob.status === 'running') throw new Error('已有导入任务正在进行');
-  const source = sourceById(sourceId) || state.sources.find((candidate) => candidate.enabled);
-  if (!source) throw new Error('请先添加一个媒体源');
-  const job = {
+function makeLinkImportJob(groups, source, stack, dedupe, status) {
+  return {
     id: 'imp_' + crypto.randomBytes(5).toString('hex'),
-    status: 'running',
-    phase: 'starting',
+    mode: 'link',
+    status,
+    phase: status === 'queued' ? 'queued' : 'starting',
     sourceId: source.id,
     stack: stack !== false,
     groupIndex: 0,
@@ -3425,22 +3426,65 @@ function startImportJob(groups, sourceId, stack, dedupe) {
     skippedNames: [],
     dedupe: dedupe !== false && state.settings.dedupeOnImport !== false,
     error: '',
-    startedAt: nowMs(),
+    startedAt: status === 'queued' ? 0 : nowMs(),
     finishedAt: 0,
+    queuePosition: 0,
     groups,
     controller: new AbortController(),
     cancelled: false
   };
+}
+
+function updateImportQueuePositions() {
+  for (let index = 0; index < importQueue.length; index += 1) {
+    importQueue[index].queuePosition = index + 1;
+  }
+}
+
+function launchImportJob(job) {
+  job.status = 'running';
+  job.phase = 'starting';
+  job.startedAt = nowMs();
+  job.queuePosition = 0;
   importJob = job;
-  runImportJob(job, groups).catch((err) => {
+  runImportJob(job, job.groups).then(() => {
+    pumpImportQueue();
+  }).catch((err) => {
     job.status = job.cancelled ? 'cancelled' : 'error';
     job.phase = job.status;
     job.error = err.message || String(err);
     job.finishedAt = nowMs();
     if (!job.cancelled) console.error('Import failed:', err);
     broadcast({ type: job.cancelled ? 'import-cancelled' : 'import-error', job: importJobPublic(job) });
+    pumpImportQueue();
   });
   return job;
+}
+
+function pumpImportQueue() {
+  if (importJob && importJob.status === 'running') return;
+  const next = importQueue.shift();
+  if (!next) return;
+  updateImportQueuePositions();
+  return launchImportJob(next);
+}
+
+function startImportJob(groups, sourceId, stack, dedupe) {
+  if (importJob && importJob.status === 'running' && importJob.mode !== 'link') {
+    throw new Error('已有导入任务正在进行');
+  }
+  const source = sourceById(sourceId) || state.sources.find((candidate) => candidate.enabled);
+  if (!source) throw new Error('请先添加一个媒体源');
+  // 链接导入排队而不是直接拒绝：浏览器里连续点多个直链页时，后一个不会打断前一个。
+  if ((importJob && importJob.status === 'running') || importQueue.length) {
+    const queued = makeLinkImportJob(groups, source, stack, dedupe, 'queued');
+    queued.queuePosition = importQueue.length + 1;
+    importQueue.push(queued);
+    broadcast({ type: 'import-progress', job: importJobPublic(queued) });
+    return queued;
+  }
+  const job = makeLinkImportJob(groups, source, stack, dedupe, 'running');
+  return launchImportJob(job);
 }
 
 async function handleApi(req, res, pathname, url) {
@@ -3630,6 +3674,7 @@ async function handleApi(req, res, pathname, url) {
     if (!importJob) return sendJson(res, 404, { error: '没有导入任务' });
     return sendJson(res, 200, {
       job: importJobPublic(importJob),
+      queue: importQueue.map((queued) => importJobPublic(queued)),
       library: importJob.status === 'done' ? libraryPayload() : null,
       state: publicState()
     });
@@ -3731,6 +3776,7 @@ async function handleApi(req, res, pathname, url) {
     importJob.phase = 'cancelled';
     importJob.finishedAt = nowMs();
     broadcast({ type: 'import-cancelled', job: importJobPublic(importJob) });
+    pumpImportQueue();
     return sendJson(res, 200, { ok: true });
   }
   if (pathname === '/api/pick-folder' && method === 'POST') {

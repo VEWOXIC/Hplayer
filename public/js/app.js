@@ -1093,6 +1093,17 @@ function syncImportTask(job) {
     });
     return;
   }
+  if (job.status === 'queued') {
+    registerTask('import', {
+      title,
+      detail: '已加入队列' + (job.queuePosition ? '，排在第 ' + job.queuePosition + ' 位' : ''),
+      status: 'running',
+      done: 0,
+      total: 0,
+      indeterminate: true
+    });
+    return;
+  }
   const bits = [];
   if (job.imported) bits.push('入库 ' + job.imported + ' 个');
   if (job.skipped) bits.push('跳过 ' + job.skipped + ' 个重复');
@@ -8067,6 +8078,8 @@ function updateImportProgress(job) {
     text = '导入失败：' + (job.error || '未知错误');
   } else if (status === 'cancelled') {
     text = '已取消导入';
+  } else if (status === 'queued') {
+    text = '已加入队列' + (job.queuePosition ? '，排在第 ' + job.queuePosition + ' 位' : '') + '，前面的任务结束后自动开始';
   } else if (job.phase === 'scanning') {
     text = '正在扫描媒体库…';
   } else if (job.mode === 'local' && job.phase === 'copying') {
@@ -8086,7 +8099,7 @@ function updateImportProgress(job) {
   els.importProgressText.textContent = text;
   els.importProgress.classList.toggle('is-error', status === 'error');
   els.importCancelBtn.hidden = status !== 'running';
-  els.importStartBtn.disabled = status === 'running';
+  els.importStartBtn.disabled = status === 'running' || status === 'queued';
 }
 
 function applyImportOutcome(job, data) {
@@ -8155,7 +8168,7 @@ async function startImport() {
     state.importJob = data.job;
     state.importNotified = false;
     updateImportProgress(data.job);
-    pollImport();
+    if (data.job.status === 'running') pollImport();
   } catch (err) {
     els.importStartBtn.disabled = false;
     toast(err.message || '无法开始导入', { type: 'error', duration: 6000 });
@@ -8560,6 +8573,7 @@ function setupSse() {
       if (data.job) {
         state.importJob = data.job;
         updateImportProgress(data.job);
+        if (data.type === 'import-start' && data.job.status === 'running') pollImport();
       }
     } else if (data.type === 'import-done') {
       applyImportOutcome(data.job, data);

@@ -590,7 +590,11 @@
       });
       if (!response || !response.ok) throw new Error(response && response.error ? response.error : '导入失败');
       const names = (response.groups || []).map((group) => group.title).filter(Boolean).slice(0, 3).join('、');
-      show('已发送到 HolyPlayer\n' + response.fileCount + ' 个文件' + (names ? '\n' + names : '') + '\n下载和扫描在 HolyPlayer 后台继续。');
+      const queued = response.job && response.job.status === 'queued';
+      const queueText = queued
+        ? '前面的导入完成后会自动开始' + (response.job.queuePosition ? '（排在第 ' + response.job.queuePosition + ' 位）' : '')
+        : '下载和扫描在 HolyPlayer 后台继续。';
+      show((queued ? '已加入 HolyPlayer 导入队列\n' : '已发送到 HolyPlayer\n') + response.fileCount + ' 个文件' + (names ? '\n' + names : '') + '\n' + queueText);
       setTimeout(hide, 9000);
     } catch (err) {
       show(err.message || '导入失败', true);
