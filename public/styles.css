@@ -1490,6 +1490,12 @@ kbd {
 .import-progress.is-error { border-color: rgba(255,120,120,0.35); }
 .import-progress.is-error .import-bar span { background: var(--danger); }
 .import-progress .btn { margin-top: 9px; }
+.import-queue { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); }
+.import-queue-title { margin: 0 0 6px; color: var(--muted); font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; }
+.import-queue-list { list-style: none; margin: 0; padding: 0; max-height: 126px; overflow: auto; display: grid; gap: 4px; }
+.import-queue-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 5px 7px; border-radius: 8px; background: var(--panel-3); font-size: 11px; }
+.import-queue-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.import-queue-meta { flex: none; color: var(--muted); font-size: 10px; }
 .modal-foot-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
 @media (max-width: 620px) {

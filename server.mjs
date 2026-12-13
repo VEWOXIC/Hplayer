@@ -19,7 +19,7 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const CACHE_FILE = path.join(DATA_DIR, 'library-cache.json');
 const THUMB_DIR = path.join(os.tmpdir(), 'holyplayer-thumbs');
 const EXTENSION_DIR = path.join(APP_ROOT, 'extension');
-const VERSION = '1.1.4';
+const VERSION = '1.1.5';
 const TAG_COLORS = ['#7c9cff', '#f0b45a', '#6ee7b7', '#f472b6', '#c084fc', '#fb7185', '#60a5fa', '#facc15'];
 const PORT = Number(process.env.HOLYPLAYER_PORT || 43110);
 const NO_OPEN = process.argv.includes('--no-open') || process.env.HOLYPLAYER_NO_OPEN === '1';
@@ -1415,6 +1415,10 @@ async function walkMedia(root, previousMap, report) {
 }
 
 function broadcast(event) {
+  // 导入事件统一带上队列快照，前端不用额外请求就能画排队列表。
+  if (event && event.job && typeof event.type === 'string' && event.type.startsWith('import-')) {
+    event.queue = importQueue.map((queued) => importJobPublic(queued));
+  }
   const payload = 'data: ' + JSON.stringify(event) + '\n\n';
   for (const res of sseClients) {
     try { res.write(payload); } catch (err) { sseClients.delete(res); }
@@ -3415,7 +3419,7 @@ function makeLinkImportJob(groups, source, stack, dedupe, status) {
     groupIndex: 0,
     groupCount: groups.length,
     fileIndex: 0,
-    fileCount: 0,
+    fileCount: groups.reduce((total, group) => total + ((group.files && group.files.length) || 0), 0),
     current: '',
     bytesDone: 0,
     bytesTotal: 0,
@@ -3665,7 +3669,7 @@ async function handleApi(req, res, pathname, url) {
     }
     try {
       const job = startImportJob(groups, String(body.sourceId || ''), body.stack !== false, body.dedupe !== false);
-      return sendJson(res, 200, { ok: true, job: importJobPublic(job) });
+      return sendJson(res, 200, { ok: true, job: importJobPublic(job), queue: importQueue.map((queued) => importJobPublic(queued)) });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
     }

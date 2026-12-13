@@ -93,6 +93,7 @@ const state = {
   mergeTimer: 0,
   importResolve: null,
   importJob: null,
+  importQueue: [],
   importTimer: 0,
   importPollBusy: false,
   importNotified: false,
@@ -304,7 +305,7 @@ function cacheEls() {
     'mergeSourceSelect', 'mergeTargetSelect', 'mergeSourcesBtn', 'mergeProgress', 'sourcesImportBtn',
     'leftDockBtn', 'rightDockBtn',
     'importBtn', 'importDialog', 'importDialogTitle', 'importUrlInput', 'importSourceSelect', 'importStack', 'importDedupe', 'importResolveBtn',
-    'importPreview', 'importProgress', 'importBarFill', 'importProgressText', 'importCancelBtn', 'importStartBtn',
+    'importPreview', 'importProgress', 'importBarFill', 'importProgressText', 'importQueue', 'importQueueCount', 'importQueueList', 'importCancelBtn', 'importStartBtn',
     'importLinkPane', 'importLocalPane', 'sourcesLocalBtn', 'localPickBtn', 'localPickSummary', 'localSourceSelect',
     'localNotice', 'localGroups', 'localFilesToolbar', 'localSelectAll', 'localGroupBtn', 'localUngroupBtn',
     'localFileList', 'localFootHint', 'localClearBtn', 'localStartBtn', 'localRemoveSource',
@@ -1029,8 +1030,11 @@ function renderTaskCenter() {
   els.taskCenterCount.hidden = running === 0;
   els.taskCenterCount.textContent = String(running);
   els.taskCenterBtn.classList.toggle('is-running', running > 0);
-  els.taskCenterLabel.textContent = running > 0 ? '任务 ' + running : '任务';
-  els.taskCenterBtn.title = running > 0 ? running + ' 个任务进行中' : '任务中心';
+  const queued = Array.isArray(state.importQueue) ? state.importQueue.length : 0;
+  els.taskCenterLabel.textContent = running > 0 ? '任务 ' + running + (queued ? ' · 排队 ' + queued : '') : '任务';
+  els.taskCenterBtn.title = running > 0
+    ? running + ' 个任务进行中' + (queued ? '，' + queued + ' 个导入排队' : '')
+    : '任务中心';
   if (!taskCenterOpen) return;
   els.taskCenterList.replaceChildren();
   for (const task of tasks) {
@@ -1083,6 +1087,7 @@ function syncImportTask(job) {
     if (job.phase === 'scanning') detail = '正在扫描媒体库…';
     else if (job.current) detail = job.current;
     else detail = '准备中…';
+    if (job.queueLength) detail += ' · 排队 ' + job.queueLength + ' 个';
     registerTask('import', {
       title,
       detail,
@@ -1096,7 +1101,7 @@ function syncImportTask(job) {
   if (job.status === 'queued') {
     registerTask('import', {
       title,
-      detail: '已加入队列' + (job.queuePosition ? '，排在第 ' + job.queuePosition + ' 位' : ''),
+      detail: '已加入队列' + (job.queuePosition ? '，排在第 ' + job.queuePosition + ' 位' : '') + (job.queueLength ? ' · 共 ' + job.queueLength + ' 个' : ''),
       status: 'running',
       done: 0,
       total: 0,
@@ -7728,7 +7733,7 @@ function openImportDialog(mode) {
   }).catch(() => {});
   if (state.importJob && state.importJob.status === 'running') {
     els.importProgress.hidden = false;
-    updateImportProgress(state.importJob);
+    updateImportProgress(state.importJob, state.importQueue);
     pollImport();
   }
 }
@@ -8050,8 +8055,32 @@ async function resolveImport() {
   }
 }
 
-function updateImportProgress(job) {
+function renderImportQueue(queue) {
+  if (!els.importQueue) return;
+  const items = Array.isArray(queue) ? queue : [];
+  state.importQueue = items;
+  els.importQueue.hidden = !items.length;
+  if (els.importQueueCount) els.importQueueCount.textContent = String(items.length);
+  if (!els.importQueueList) return;
+  els.importQueueList.replaceChildren(...items.map((queued) => {
+    const li = document.createElement('li');
+    const title = document.createElement('span');
+    title.className = 'import-queue-name';
+    const groupTitle = queued.groups && queued.groups[0] && queued.groups[0].title;
+    title.textContent = (queued.queuePosition ? queued.queuePosition + '. ' : '') + (groupTitle || queued.current || '等待开始');
+    const meta = document.createElement('span');
+    meta.className = 'import-queue-meta';
+    const fileCount = Number(queued.fileCount)
+      || (Array.isArray(queued.groups) ? queued.groups.reduce((total, group) => total + (Number(group.files) || 0), 0) : 0);
+    meta.textContent = fileCount + ' 个文件';
+    li.append(title, meta);
+    return li;
+  }));
+}
+
+function updateImportProgress(job, queue) {
   if (!job) return;
+  if (Array.isArray(queue)) renderImportQueue(queue);
   syncImportTask(job);
   if (!els.importProgress) return;
   els.importProgress.hidden = false;
@@ -8096,6 +8125,7 @@ function updateImportProgress(job) {
       (job.current ? ' · ' + job.current : '') +
       (job.bytesDone ? ' · ' + formatBytes(job.bytesDone) : '');
   }
+  if (job.queueLength && status !== 'queued') text += ' · 排队 ' + job.queueLength + ' 个';
   els.importProgressText.textContent = text;
   els.importProgress.classList.toggle('is-error', status === 'error');
   els.importCancelBtn.hidden = status !== 'running';
@@ -8108,7 +8138,7 @@ function applyImportOutcome(job, data) {
   state.importJob = job;
   if (data && data.state) applyServerState(data.state);
   if (data && data.library) setLibrary(data.library, { resetScroll: false });
-  if (els.importDialog.open) updateImportProgress(job);
+  if (els.importDialog.open) updateImportProgress(job, data && data.queue);
   renderImportSources();
   if (job.status === 'done' && job.mode === 'local') {
     if (els.localFileList) clearLocalImport(true);
@@ -8167,7 +8197,7 @@ async function startImport() {
     });
     state.importJob = data.job;
     state.importNotified = false;
-    updateImportProgress(data.job);
+    updateImportProgress(data.job, data.queue);
     if (data.job.status === 'running') pollImport();
   } catch (err) {
     els.importStartBtn.disabled = false;
@@ -8572,7 +8602,7 @@ function setupSse() {
     } else if (data.type === 'import-start' || data.type === 'import-progress') {
       if (data.job) {
         state.importJob = data.job;
-        updateImportProgress(data.job);
+        updateImportProgress(data.job, data.queue);
         if (data.type === 'import-start' && data.job.status === 'running') pollImport();
       }
     } else if (data.type === 'import-done') {

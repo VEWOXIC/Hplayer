@@ -285,7 +285,7 @@
           <span id="aiModelLabel">AI 待机</span>
         </span>
         <span id="watchStatus" class="status-pill"><span class="status-dot"></span>未监听</span>
-        <span id="versionLabel" class="version">v1.1.4</span>
+        <span id="versionLabel" class="version">v1.1.5</span>
       </div>
     </footer>
   </div>
@@ -433,6 +433,10 @@
       <div id="importProgress" class="import-progress" hidden>
         <div class="import-bar"><span id="importBarFill"></span></div>
         <p id="importProgressText"></p>
+        <div id="importQueue" class="import-queue" hidden>
+          <p class="import-queue-title">排队中 <span id="importQueueCount">0</span> 个</p>
+          <ol id="importQueueList" class="import-queue-list"></ol>
+        </div>
         <button id="importCancelBtn" type="button" class="btn btn-ghost btn-sm">取消导入</button>
       </div>
 
