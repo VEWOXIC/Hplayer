@@ -17,9 +17,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HolyPlayer")]
 [assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
 [assembly: AssemblyProduct("HolyPlayer")]
-[assembly: AssemblyVersion("1.1.5.0")]
-[assembly: AssemblyFileVersion("1.1.5.0")]
-[assembly: AssemblyInformationalVersion("1.1.5")]
+[assembly: AssemblyVersion("1.1.6.0")]
+[assembly: AssemblyFileVersion("1.1.6.0")]
+[assembly: AssemblyInformationalVersion("1.1.6")]
 
 namespace HolyPlayer
 {
@@ -456,12 +456,30 @@ namespace HolyPlayer
             }
             if (BackgroundModeEnabled())
             {
+                // 关闭窗口只收进托盘，媒体服务继续保留给插件入库；但声音必须先停。
+                PausePlayback();
                 e.Cancel = true;
                 Hide();
                 return;
             }
             _allowClose = true;
             StopServer();
+        }
+
+        private void PausePlayback()
+        {
+            try
+            {
+                var core = _web.CoreWebView2;
+                if (core == null) return;
+                core.IsMuted = true;
+                core.ExecuteScriptAsync(
+                    "document.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); } catch (err) {} });");
+            }
+            catch (Exception ex)
+            {
+                HostLog.Write("Pause playback failed: " + ex.Message);
+            }
         }
 
         private bool BackgroundModeEnabled()
@@ -485,6 +503,7 @@ namespace HolyPlayer
         {
             if (IsDisposed) return;
             Show();
+            try { if (_web.CoreWebView2 != null) _web.CoreWebView2.IsMuted = false; } catch { }
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();

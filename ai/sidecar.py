@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 
 # The vision encoder is 224px. Keeping the source a little larger avoids
 # decoding 4K frames just to throw the pixels away in the processor.
