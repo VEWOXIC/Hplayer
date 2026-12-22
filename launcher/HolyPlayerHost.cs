@@ -17,9 +17,9 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("HolyPlayer")]
 [assembly: AssemblyDescription("AI-native local media library with semantic search, AI tags and smart shuffle")]
 [assembly: AssemblyProduct("HolyPlayer")]
-[assembly: AssemblyVersion("1.1.6.0")]
-[assembly: AssemblyFileVersion("1.1.6.0")]
-[assembly: AssemblyInformationalVersion("1.1.6")]
+[assembly: AssemblyVersion("1.1.7.0")]
+[assembly: AssemblyFileVersion("1.1.7.0")]
+[assembly: AssemblyInformationalVersion("1.1.7")]
 
 namespace HolyPlayer
 {
@@ -474,7 +474,7 @@ namespace HolyPlayer
                 if (core == null) return;
                 core.IsMuted = true;
                 core.ExecuteScriptAsync(
-                    "document.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); } catch (err) {} });");
+                    "if (window.__holyPlayerPause) { try { window.__holyPlayerPause(); } catch (err) {} } document.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); } catch (err) {} });");
             }
             catch (Exception ex)
             {

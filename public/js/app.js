@@ -264,6 +264,17 @@ const player = new Player({
   onSimilar: (item) => findSimilar(item)
 });
 
+// 桌面壳关闭窗口收进托盘时调用：连图片轮播也一起停住，恢复窗口后保持暂停。
+window.__holyPlayerPause = () => {
+  if (!player || !player.isOpen) return false;
+  if (player.item && player.item.kind === 'image') {
+    if (!player.isPaused) player.togglePlay();
+  } else {
+    player.pauseMedia();
+  }
+  return true;
+};
+
 function deepMerge(base, patch) {
   if (!patch || typeof patch !== 'object') return base;
   const out = Array.isArray(base) ? base.slice() : { ...(base || {}) };
