@@ -31,6 +31,7 @@ export class Player {
     this.sourceLabel = byId('playerSourceLabel');
     this.likeBtn = byId('playerLikeBtn');
     this.blockBtn = byId('playerBlockBtn');
+    this.trashBtn = byId('playerTrashBtn');
     this.infoPanel = byId('playerInfo');
     this.randomPanel = byId('playerRandom');
     this.tagPanel = byId('playerTags');
@@ -80,6 +81,7 @@ export class Player {
     byId('playerNextBtn').addEventListener('click', () => this.next());
     this.likeBtn.addEventListener('click', () => this.toggleLike());
     this.blockBtn.addEventListener('click', () => this.toggleBlock());
+    if (this.trashBtn) this.trashBtn.addEventListener('click', (event) => { event.stopPropagation(); this.trash(); });
     byId('playerInfoBtn').addEventListener('click', () => this.togglePanel('info'));
     byId('playerRandomBtn').addEventListener('click', () => this.togglePanel('random'));
     if (this.tagBtn) this.tagBtn.addEventListener('click', () => this.togglePanel('tags'));
@@ -560,6 +562,11 @@ export class Player {
   toggleBlock() {
     if (!this.item) return;
     if (this.callbacks.onBlock) this.callbacks.onBlock(this.item, this);
+  }
+
+  trash() {
+    if (!this.item) return;
+    if (this.callbacks.onTrash) this.callbacks.onTrash(this.item, this);
   }
 
   refreshFlags() {

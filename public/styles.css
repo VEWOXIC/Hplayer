@@ -1678,6 +1678,7 @@ kbd {
 .player-icon-btn.like-btn.liked { color: var(--like); background: var(--like-soft); border-color: rgba(255,95,143,0.32); }
 .player-icon-btn.like-btn.liked .icon { fill: currentColor; }
 .player-icon-btn.block-btn.blocked { color: var(--danger); background: var(--danger-soft); border-color: rgba(255,107,122,0.3); }
+.player-icon-btn.trash-btn:hover { color: var(--danger); background: var(--danger-soft); border-color: rgba(255,107,122,0.3); }
 
 .player-stage {
   position: absolute;

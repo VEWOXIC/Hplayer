@@ -224,6 +224,7 @@ const player = new Player({
   onSetting: (key, value) => setSetting(key, value, { quiet: true }),
   onLike: (item) => toggleLike(item),
   onBlock: (item) => toggleBlock(item),
+  onTrash: (item) => trashFromPlayer(item),
   onReveal: (item) => revealItem(item),
   onOpenExternal: (item) => openExternal(item),
   onClose: () => {
@@ -1229,6 +1230,27 @@ async function addEntryToTrash(entry) {
   } catch (err) {
     toast(err.message || '无法移入待删除', { type: 'error', duration: 5000 });
   }
+}
+
+async function trashFromPlayer(item) {
+  if (!item) return;
+  if (trashEntries().some((row) => row.id === item.id)) { toast('已经在待删除里了'); return; }
+  await addEntryToTrash({ type: 'item', cover: item });
+  if (!trashEntries().some((row) => row.id === item.id)) return;
+  pruneTrashedFromPlayer(item.id);
+}
+
+function pruneTrashedFromPlayer(id) {
+  if (!player.isOpen) return;
+  const currentIndex = player.index;
+  const remaining = player.items.filter((candidate) => candidate.id !== id);
+  if (remaining.length === player.items.length) return;
+  if (!remaining.length) { player.close('trash'); return; }
+  const currentId = player.item && player.item.id;
+  let nextIndex;
+  if (currentId === id) nextIndex = Math.min(currentIndex, remaining.length - 1);
+  else nextIndex = Math.max(0, remaining.findIndex((candidate) => candidate.id === currentId));
+  player.setPlaylist(remaining, nextIndex, player.source);
 }
 
 async function restoreTrash(ids) {
