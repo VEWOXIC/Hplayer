@@ -328,28 +328,165 @@ function twitterId(url) {
   return match ? match[1] : '';
 }
 
+function twitterOriginalPhoto(url) {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.searchParams.has('name')) parsed.searchParams.set('name', 'orig');
+    return parsed.toString();
+  } catch (err) {
+    return url + (url.includes('?') ? '&' : '?') + 'name=orig';
+  }
+}
+
+function twitterMediaFiles(id, mediaList) {
+  const files = [];
+  for (const media of mediaList || []) {
+    const kind = String(media.type || '').toLowerCase();
+    const mediaId = media.id || media.id_str || files.length;
+    if (kind === 'photo' || kind === 'image') {
+      const base = media.url || media.media_url_https || '';
+      if (!base) continue;
+      let ext = '.jpg';
+      try { ext = path.extname(new URL(base).pathname) || '.jpg'; } catch (err) { /* keep default */ }
+      files.push({ url: twitterOriginalPhoto(base), name: 'twitter-' + id + '-' + mediaId + ext, size: 0, type: 'image/jpeg' });
+      continue;
+    }
+    if (kind === 'video' || kind === 'gif' || kind === 'animated_gif') {
+      const formats = media.formats || (media.video_info && media.video_info.variants) || [];
+      const mp4s = formats.filter((v) => /mp4/i.test(v.container || v.content_type || '') || /\.mp4(?:$|\?)/i.test(v.url || ''));
+      mp4s.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+      const best = mp4s[0] || (media.url ? { url: media.url } : null);
+      if (best && best.url) files.push({ url: best.url, name: 'twitter-' + id + '-' + mediaId + '.mp4', size: 0, type: 'video/mp4' });
+    }
+  }
+  return files;
+}
+
+async function fxTwitterStatus(id) {
+  const api = 'https://api.fxtwitter.com/status/' + id;
+  const res = await fetchRetry(api, { headers: { 'user-agent': UA, accept: 'application/json' } });
+  if (!res.ok) throw new Error('FxTwitter HTTP ' + res.status);
+  const payload = await res.json();
+  if (!payload || payload.code !== 200 || !payload.tweet) throw new Error('FxTwitter 没有返回这条推文');
+  const tweet = payload.tweet;
+  const files = twitterMediaFiles(id, (tweet.media && tweet.media.all) || []);
+  if (!files.length) throw new Error('这条推文里没有找到媒体');
+  return { text: tweet.text || '', files };
+}
+
+async function syndicationTwitterStatus(id) {
+  const api = 'https://cdn.syndication.twimg.com/tweet-result?id=' + id + '&lang=en&token=a';
+  const res = await fetchRetry(api, { headers: { 'user-agent': UA, accept: 'application/json' } });
+  if (!res.ok) throw new Error('X syndication HTTP ' + res.status);
+  const data = await res.json();
+  const files = twitterMediaFiles(id, data.mediaDetails || []);
+  if (!files.length) throw new Error('这条推文里没有找到媒体');
+  return { text: data.text || '', files };
+}
+
+function twitterDownloaderVideos(html, id) {
+  const order = [];
+  const best = new Map();
+  const anchorRe = /<a\b[^>]*>/gi;
+  let match;
+  while ((match = anchorRe.exec(html))) {
+    const tag = match[0];
+    const hrefMatch = tag.match(/\bhref="([^"]+)"/i);
+    if (!hrefMatch) continue;
+    const href = hrefMatch[1].replace(/&amp;/g, '&');
+    let parsed;
+    try { parsed = new URL(href); } catch (err) { continue; }
+    if (parsed.hostname !== 'video.twimg.com') continue;
+    if (!/\.(?:mp4|m4v)$/i.test(parsed.pathname)) continue;
+    const keyMatch = parsed.pathname.match(/\/(?:amplify_video|ext_tw_video)\/(\d+)\//) || parsed.pathname.match(/\/tweet_video\/([^/]+)\.(?:mp4|m4v)$/i);
+    const key = keyMatch ? keyMatch[1] : parsed.pathname;
+    const labelMatch = tag.match(/\bdata-filename="([^"]*)"/i);
+    const label = labelMatch ? labelMatch[1] : '';
+    const dim = label.match(/(\d+)\s*x\s*(\d+)/i);
+    const score = dim ? Number(dim[1]) * Number(dim[2]) : 0;
+    const previous = best.get(key);
+    if (!previous) order.push(key);
+    if (!previous || score > previous.score) best.set(key, { url: href, score });
+  }
+  return order.map((key, index) => {
+    const item = best.get(key);
+    const safeKey = String(key).replace(/[^A-Za-z0-9_-]/g, '') || String(index + 1);
+    return { url: item.url, name: 'twitter-' + id + '-' + safeKey + '.mp4', size: 0, type: 'video/mp4' };
+  });
+}
+
+function htmlInputValue(html, name) {
+  const marker = 'name="' + name + '"';
+  const index = html.indexOf(marker);
+  if (index < 0) return '';
+  const start = html.lastIndexOf('<', index);
+  const end = html.indexOf('>', index);
+  const tag = html.slice(start, end + 1);
+  const found = tag.match(/\bvalue="([^"]*)"/i);
+  return found ? found[1] : '';
+}
+
+async function twitterVideoDownloaderStatus(id, pageUrl) {
+  const home = 'https://twittervideodownloader.com/en/';
+  const getRes = await fetchRetry(home, {
+    headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(45000)
+  });
+  if (!getRes.ok) throw new Error('TwitterVideoDownloader HTTP ' + getRes.status);
+  const page = await getRes.text();
+  const csrf = htmlInputValue(page, 'csrfmiddlewaretoken');
+  const gql = htmlInputValue(page, 'gql');
+  if (!csrf || !gql) throw new Error('TwitterVideoDownloader 页面缺少表单令牌');
+  const setCookies = typeof getRes.headers.getSetCookie === 'function'
+    ? getRes.headers.getSetCookie()
+    : [getRes.headers.get('set-cookie') || ''];
+  const cookie = setCookies.map((line) => String(line).split(';')[0]).filter((part) => part.includes('=')).join('; ');
+  const form = new URLSearchParams({ csrfmiddlewaretoken: csrf, tweet: pageUrl || ('https://x.com/i/status/' + id), gql });
+  const postRes = await fetchRetry('https://twittervideodownloader.com/download', {
+    method: 'POST',
+    headers: {
+      'user-agent': UA,
+      accept: 'text/html,application/xhtml+xml',
+      'content-type': 'application/x-www-form-urlencoded',
+      'referer': home,
+      'origin': 'https://twittervideodownloader.com',
+      'x-csrftoken': csrf,
+      'cookie': cookie
+    },
+    body: form.toString(),
+    redirect: 'follow',
+    signal: AbortSignal.timeout(60000)
+  });
+  if (!postRes.ok) throw new Error('TwitterVideoDownloader HTTP ' + postRes.status);
+  const result = await postRes.text();
+  const files = twitterDownloaderVideos(result, id);
+  if (!files.length) throw new Error('TwitterVideoDownloader 没有返回这条推文的视频');
+  return { text: '', files };
+}
+
 async function resolveTwitterStatus(url) {
   const id = twitterId(url);
   if (!id) return null;
-  const api = 'https://cdn.syndication.twimg.com/tweet-result?id=' + id + '&lang=en&token=a';
-  const res = await fetchRetry(api, { headers: { 'user-agent': UA, accept: 'application/json' } });
-  if (!res.ok) throw new Error('无法读取推文（HTTP ' + res.status + '），请在推文页面用插件发送');
-  const data = await res.json();
-  const files = [];
-  for (const media of data.mediaDetails || []) {
-    if (media.type === 'video' || media.type === 'animated_gif') {
-      const variants = (media.video_info && media.video_info.variants) || [];
-      const mp4s = variants.filter((v) => /video\/mp4/i.test(v.content_type || '') || /\.mp4(?:$|\?)/i.test(v.url || ''));
-      mp4s.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-      if (mp4s[0]) files.push({ url: mp4s[0].url, name: 'twitter-' + id + '-' + (media.id_str || files.length) + '.mp4', size: 0, type: 'video/mp4' });
-    } else if (media.media_url_https) {
-      const base = media.media_url_https;
-      files.push({ url: base + (base.includes('?') ? '&' : '?') + 'name=orig', name: 'twitter-' + id + '-' + (media.id_str || files.length) + path.extname(new URL(base).pathname || '.jpg'), size: 0, type: 'image/jpeg' });
+  let result = null;
+  let lastError = null;
+  // X's old syndication endpoint now often returns 403. FxTwitter exposes the
+  // same public media metadata keyed by tweet id, so try it first. When both
+  // public metadata endpoints reject a tweet (for example age-gated or
+  // multi-video posts), fall back to TwitterVideoDownloader's form endpoint
+  // and only keep its direct video.twimg.com MP4 links.
+  const readers = [fxTwitterStatus, syndicationTwitterStatus, (tweetId) => twitterVideoDownloaderStatus(tweetId, url)];
+  for (const readStatus of readers) {
+    try {
+      result = await readStatus(id);
+      break;
+    } catch (err) {
+      lastError = err;
     }
   }
-  if (!files.length) throw new Error('这条推文里没有找到媒体');
-  const text = String(data.text || '').replace(/https?:\/\/\S+/g, '').trim();
-  return { title: 'Twitter ' + (text ? text.slice(0, 40) : id), kind: 'twitter', pageUrl: url, files };
+  if (!result) throw new Error('无法读取推文（' + (lastError ? lastError.message : '没有找到媒体') + '），请在推文页面用插件发送');
+  const text = String(result.text || '').replace(/https?:\/\/\S+/g, '').trim();
+  return { title: 'Twitter ' + (text ? text.slice(0, 40) : id), kind: 'twitter', pageUrl: url, files: result.files };
 }
 
 function twiclipId(input) {
